@@ -241,10 +241,18 @@ ulong mmc_bwrite(struct blk_desc *block_dev, lbaint_t start, lbaint_t blkcnt,
 		return 0;
 
 	do {
+		int retries = 2;
+
 		cur = (blocks_todo > mmc->cfg->b_max) ?
 			mmc->cfg->b_max : blocks_todo;
-		if (mmc_write_blocks(mmc, start, cur, src) != cur)
+retry_write:
+		if (mmc_write_blocks(mmc, start, cur, src) != cur) {
+			if (CONFIG_IS_ENABLED(MMC_SUPPORTS_TUNING) &&
+			    mmc->selected_mode == MMC_HS_200 && retries-- > 0 &&
+			    !mmc_execute_tuning(mmc, MMC_CMD_SEND_TUNING_BLOCK_HS200))
+				goto retry_write;
 			return 0;
+		}
 		blocks_todo -= cur;
 		start += cur;
 		src += cur * mmc->write_bl_len;
