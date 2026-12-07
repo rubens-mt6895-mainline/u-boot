@@ -221,7 +221,7 @@ static int input_queue_ascii(struct input_config *config, int ch)
 int input_tstc(struct input_config *config)
 {
 	if (config->fifo_in == config->fifo_out && config->read_keys) {
-		if (!(*config->read_keys)(config))
+		if ((*config->read_keys)(config) < 0)
 			return 0;
 	}
 	return config->fifo_in != config->fifo_out;
@@ -234,7 +234,7 @@ int input_getc(struct input_config *config)
 	while (config->fifo_in == config->fifo_out) {
 		if (config->read_keys)
 			err = (*config->read_keys)(config);
-		if (err)
+		if (err < 0)
 			return -1;
 	}
 
@@ -669,11 +669,13 @@ int input_stdio_register(struct stdio_dev *dev)
 	int error;
 
 	error = stdio_register(dev);
+	if (error)
+		return error;
 
 	if (!CONFIG_IS_ENABLED(ENV_SUPPORT))
 		return 0;
 
-	if (!error) {
+	{
 		const char *cstdin;
 
 		/* check if this is the standard input device */

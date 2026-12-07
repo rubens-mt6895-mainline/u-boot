@@ -491,6 +491,11 @@ static void video_flush_copy(struct udevice *vid)
 }
 
 /* Flush video activity to the caches */
+__weak int board_video_sync(struct udevice *vid)
+{
+	return 0;
+}
+
 int video_sync(struct udevice *vid, bool force)
 {
 	struct video_priv *priv = dev_get_uclass_priv(vid);
@@ -519,6 +524,13 @@ int video_sync(struct udevice *vid, bool force)
 	/* to see the copy framebuffer, use priv->copy_fb */
 	sandbox_sdl_sync(priv->fb);
 #endif
+	if (!IS_ENABLED(CONFIG_VIDEO_DAMAGE) ||
+	    (priv->damage.xend && priv->damage.yend)) {
+		ret = board_video_sync(vid);
+		if (ret)
+			return ret;
+	}
+
 	priv->last_sync = get_timer(0);
 
 	if (IS_ENABLED(CONFIG_VIDEO_DAMAGE)) {

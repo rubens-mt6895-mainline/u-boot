@@ -107,10 +107,6 @@ static int ufs_mtk_pre_link(struct ufs_hba *hba)
 	tmp &= ~(1 << 6);
 
 	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(VS_SAVEPOWERCONTROL), tmp);
-	if (ret)
-		return ret;
-
-	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_SCRAMBLING), tmp);
 
 	return ret;
 }
@@ -304,7 +300,8 @@ out:
  */
 static int ufs_mtk_init(struct ufs_hba *hba)
 {
-	struct ufs_mtk_host *priv = dev_get_priv(hba->dev);
+	struct udevice *dev = hba->dev;
+	struct ufs_mtk_host *priv = dev_get_priv(dev);
 	int err;
 
 	priv->hba = hba;
@@ -317,26 +314,39 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 
 	ufs_mtk_init_reset(hba);
 
-	err = clk_get_bulk(hba->dev, &priv->clks);
+	if (dev_read_bool(dev, "clocks")) {
+		err = clk_get_bulk(dev, &priv->clks);
+		if (err) {
+			dev_err(dev, "failed to initialize clocks, err:%d\n", err);
+			return err;
+		}
+
+		err = clk_enable_bulk(&priv->clks);
+		if (err) {
+			dev_err(dev, "failed to enable clocks, err:%d\n", err);
+			goto err_clk_enable;
+		}
+	} else {
+		dev_dbg(dev, "using firmware-initialized UFS clocks\n");
+	}
+
+	if (generic_phy_valid(&priv->mphy)) {
+		err = generic_phy_power_on(&priv->mphy);
+		if (err) {
+			dev_err(dev, "failed to power on PHY, err:%d\n", err);
+			goto err_phy_power_on;
+		}
+	}
+
+	err = ufs_mtk_setup_ref_clk(hba, true);
 	if (err) {
-		dev_err(hba->dev, "failed to initialize clocks, err:%d\n", err);
+		dev_err(dev, "failed to setup ref_clk, err:%d\n", err);
+		if (generic_phy_valid(&priv->mphy))
+			generic_phy_power_off(&priv->mphy);
+		if (dev_read_bool(dev, "clocks"))
+			goto err_phy_power_on;
 		return err;
 	}
-
-	err = clk_enable_bulk(&priv->clks);
-	if (err) {
-		dev_err(hba->dev, "failed to enable clocks, err:%d\n", err);
-		goto err_clk_enable;
-	}
-
-	err = generic_phy_power_on(&priv->mphy);
-	if (err) {
-		dev_err(hba->dev, "%s: phy init failed, err = %d\n",
-			__func__, err);
-		goto err_phy_power_on;
-	}
-
-	ufs_mtk_setup_ref_clk(hba, true);
 	ufs_mtk_get_hw_ip_version(hba);
 
 	return 0;

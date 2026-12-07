@@ -48,9 +48,9 @@ config APPLE_SPI_KEYB
 
 config BUTTON_KEYBOARD
 	bool "Buttons as keyboard"
-	depends on DM_KEYBOARD && DM_GPIO
+	depends on DM_KEYBOARD
 	select BUTTON
-	select BUTTON_GPIO
+	select BUTTON_GPIO if DM_GPIO
 	help
 	  Enable support for mapping buttons to keycode events. Use linux,code button driver
 	  dt node to define button-event mapping.

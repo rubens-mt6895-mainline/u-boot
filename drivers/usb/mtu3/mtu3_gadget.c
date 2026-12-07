@@ -594,6 +594,7 @@ static void init_hw_ep(struct mtu3 *mtu, struct mtu3_ep *mep,
 		mtu->g.ep0 = &mep->ep;
 	} else {
 		usb_ep_set_maxpacket_limit(&mep->ep, USB_SS_MAXP);
+		mep->ep.max_request_size = GPD_BUF_SIZE;
 		mep->ep.ops = &mtu3_ep_ops;
 		list_add_tail(&mep->ep.ep_list, &mtu->g.ep_list);
 	}

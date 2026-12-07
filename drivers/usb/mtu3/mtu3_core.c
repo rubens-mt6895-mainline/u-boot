@@ -575,10 +575,13 @@ static void mtu3_regs_init(struct mtu3 *mtu)
 	mtu3_set_speed(mtu, mtu->max_speed);
 	ssusb_set_force_mode(mtu->ssusb, MTU3_DR_FORCE_DEVICE);
 
-	if (mtu->force_vbus)
+	if (mtu->force_vbus) {
+		mtu3_clrbits(mtu->ippc_base, SSUSB_U2_CTRL(0),
+			     SSUSB_U2_PORT_OTG_SEL);
 		mtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
-	else	/* vbus detected by HW */
+	} else {	/* vbus detected by HW */
 		mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+	}
 }
 
 static irqreturn_t mtu3_link_isr(struct mtu3 *mtu)

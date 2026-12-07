@@ -26,75 +26,84 @@
 struct button_kbd_priv {
 	struct input_config *input;
 	u32 button_size;
-	u32 *old_state;
+	struct udevice **buttons;
+	int *old_state;
 };
 
 static int button_kbd_start(struct udevice *dev)
 {
 	struct button_kbd_priv *priv = dev_get_priv(dev);
-	int i = 0;
-	struct udevice *button_gpio_devp, *next_devp;
-	struct uclass *uc;
+	int count = 0, idx = 0;
+	struct udevice *btn;
 
-	uclass_foreach_dev_probe(UCLASS_BUTTON, button_gpio_devp) {
-		struct button_uc_plat *uc_plat = dev_get_uclass_plat(button_gpio_devp);
-		/* Ignore the top-level button node */
+	free(priv->buttons);
+	free(priv->old_state);
+	priv->buttons = NULL;
+	priv->old_state = NULL;
+	priv->button_size = 0;
+
+	uclass_foreach_dev_probe(UCLASS_BUTTON, btn) {
+		struct button_uc_plat *uc_plat = dev_get_uclass_plat(btn);
+
 		if (!uc_plat->label)
 			continue;
-		debug("Found button %s #%d - %s, probing...\n",
-		      uc_plat->label, i, button_gpio_devp->name);
-		i++;
+		if (dev_get_flags(btn) & DM_FLAG_ACTIVATED)
+			count++;
 	}
 
-	if (uclass_get(UCLASS_BUTTON, &uc))
-		return -ENOENT;
+	if (!count)
+		return 0;
 
-	/*
-	 * Unbind any buttons that failed to probe so we don't iterate over
-	 * them when polling.
-	 */
-	uclass_foreach_dev_safe(button_gpio_devp, next_devp, uc) {
-		if (!(dev_get_flags(button_gpio_devp) & DM_FLAG_ACTIVATED)) {
-			log_warning("Button %s failed to probe\n",
-				    button_gpio_devp->name);
-			device_unbind(button_gpio_devp);
-		}
+	priv->buttons = calloc(count, sizeof(*priv->buttons));
+	priv->old_state = calloc(count, sizeof(*priv->old_state));
+	if (!priv->buttons || !priv->old_state) {
+		free(priv->buttons);
+		free(priv->old_state);
+		priv->buttons = NULL;
+		priv->old_state = NULL;
+		return -ENOMEM;
 	}
 
-	priv->button_size = i;
-	priv->old_state = calloc(i, sizeof(int));
+	uclass_foreach_dev_probe(UCLASS_BUTTON, btn) {
+		struct button_uc_plat *uc_plat = dev_get_uclass_plat(btn);
 
+		if (!uc_plat->label || !(dev_get_flags(btn) & DM_FLAG_ACTIVATED))
+			continue;
+		if (idx < count)
+			priv->buttons[idx++] = btn;
+	}
+
+	priv->button_size = idx;
 	return 0;
 }
 
 int button_read_keys(struct input_config *input)
 {
 	struct button_kbd_priv *priv = dev_get_priv(input->dev);
-	struct udevice *button_gpio_devp;
-	struct uclass *uc;
-	int i = 0;
-	u32 code, state, state_changed = 0;
+	int i, queued = 0;
 
-	uclass_id_foreach_dev(UCLASS_BUTTON, button_gpio_devp, uc) {
-		struct button_uc_plat *uc_plat = dev_get_uclass_plat(button_gpio_devp);
-		/* Ignore the top-level button node */
-		if (!uc_plat->label)
+	if (!priv->buttons || !priv->old_state)
+		return 0;
+
+	for (i = 0; i < priv->button_size; i++) {
+		struct udevice *btn = priv->buttons[i];
+		int code = button_get_code(btn);
+		int state;
+
+		if (code <= 0)
 			continue;
-		code = button_get_code(button_gpio_devp);
-		if (!code)
+
+		state = button_get_state(btn);
+		if (state != BUTTON_OFF && state != BUTTON_ON)
 			continue;
 
-		state = button_get_state(button_gpio_devp);
-		state_changed = state != priv->old_state[i];
-
-		if (state_changed) {
-			debug("%s: %d\n", uc_plat->label, code);
+		if (state != priv->old_state[i]) {
 			priv->old_state[i] = state;
-			input_add_keycode(input, code, state);
+			input_add_keycode(input, code, state == BUTTON_OFF);
+			queued++;
 		}
-		i++;
 	}
-	return 0;
+	return queued;
 }
 
 static const struct keyboard_ops button_kbd_ops = {

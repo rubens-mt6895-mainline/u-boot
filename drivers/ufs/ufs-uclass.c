@@ -922,17 +922,14 @@ static int ufshcd_send_command(struct ufs_hba *hba, unsigned int task_tag)
 
 	start = get_timer(0);
 	do {
+		schedule();
 		intr_status = ufshcd_readl(hba, REG_INTERRUPT_STATUS);
 		enabled_intr_status = intr_status & hba->intr_mask;
 		ufshcd_writel(hba, intr_status, REG_INTERRUPT_STATUS);
 
-		if (hba->max_pwr_info.info.pwr_rx != SLOWAUTO_MODE &&
-		    hba->max_pwr_info.info.pwr_tx != SLOWAUTO_MODE) {
-			if (get_timer(start) > QUERY_REQ_TIMEOUT) {
-				dev_err(hba->dev,
-					"Timedout waiting for UTP response\n");
-				return -ETIMEDOUT;
-			}
+		if (get_timer(start) > 10000) {
+			dev_err(hba->dev, "Timedout waiting for UTP response\n");
+			return -ETIMEDOUT;
 		}
 
 		if (enabled_intr_status & UFSHCD_ERROR_MASK) {
@@ -1669,9 +1666,12 @@ static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 
 	ufshcd_cache_flush(pccb->pdata, pccb->datalen);
 
-	ufshcd_send_command(hba, TASK_TAG);
+	ocs = ufshcd_send_command(hba, TASK_TAG);
 
 	ufshcd_cache_invalidate(pccb->pdata, pccb->datalen);
+
+	if (ocs)
+		return ocs;
 
 	ocs = ufshcd_get_tr_ocs(hba);
 	switch (ocs) {

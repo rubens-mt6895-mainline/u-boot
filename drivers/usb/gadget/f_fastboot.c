@@ -16,6 +16,7 @@
 #include <fastboot.h>
 #include <log.h>
 #include <malloc.h>
+#include <linux/kernel.h>
 #include <linux/printk.h>
 #include <linux/usb/ch9.h>
 #include <linux/usb/gadget.h>
@@ -31,12 +32,8 @@
 #define RX_ENDPOINT_MAXIMUM_PACKET_SIZE_1_1  (0x0040)
 #define TX_ENDPOINT_MAXIMUM_PACKET_SIZE      (0x0040)
 
-#define EP_BUFFER_SIZE			4096
-/*
- * EP_BUFFER_SIZE must always be an integral multiple of maxpacket size
- * (64 or 512 or 1024), else we break on certain controllers like DWC3
- * that expect bulk OUT requests to be divisible by maxpacket size.
- */
+#define EP_BUFFER_SIZE			65536
+#define EP_BUFFER_ALIGNMENT		1024
 
 struct f_fastboot {
 	struct usb_function usb_function;
@@ -294,16 +291,31 @@ static void fastboot_disable(struct usb_function *f)
 	}
 }
 
+static unsigned int fastboot_ep_buffer_size(struct usb_ep *ep)
+{
+	unsigned int size = EP_BUFFER_SIZE;
+
+	if (ep->max_request_size)
+		size = min(size, ep->max_request_size);
+
+	/* Keep requests aligned to bulk maxpacket at every supported speed. */
+	return round_down(size, EP_BUFFER_ALIGNMENT);
+}
+
 static struct usb_request *fastboot_start_ep(struct usb_ep *ep)
 {
+	unsigned int size = fastboot_ep_buffer_size(ep);
 	struct usb_request *req;
+
+	if (!size)
+		return NULL;
 
 	req = usb_ep_alloc_request(ep, 0);
 	if (!req)
 		return NULL;
 
-	req->length = EP_BUFFER_SIZE;
-	req->buf = memalign(CONFIG_SYS_CACHELINE_SIZE, EP_BUFFER_SIZE);
+	req->length = size;
+	req->buf = memalign(CONFIG_SYS_CACHELINE_SIZE, size);
 	if (!req->buf) {
 		usb_ep_free_request(ep, req);
 		return NULL;
@@ -429,12 +441,13 @@ static unsigned int rx_bytes_expected(struct usb_ep *ep)
 {
 	int rx_remain = fastboot_data_remaining();
 	unsigned int rem;
+	unsigned int size = fastboot_ep_buffer_size(ep);
 	unsigned int maxpacket = usb_endpoint_maxp(ep->desc);
 
 	if (rx_remain <= 0)
 		return 0;
-	else if (rx_remain > EP_BUFFER_SIZE)
-		return EP_BUFFER_SIZE;
+	else if (rx_remain > size)
+		return size;
 
 	/*
 	 * Some controllers e.g. DWC3 don't like OUT transfers to be
@@ -474,7 +487,7 @@ static void rx_handler_dl_image(struct usb_ep *ep, struct usb_request *req)
 		 * Reset global transfer variable
 		 */
 		req->complete = rx_handler_command;
-		req->length = EP_BUFFER_SIZE;
+		req->length = fastboot_ep_buffer_size(ep);
 
 		fastboot_tx_write_str(response);
 	} else {
