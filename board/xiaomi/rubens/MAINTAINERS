@@ -1,0 +1,7 @@
+XIAOMI REDMI K50 (RUBENS)
+S:	Orphan
+F:	arch/arm/dts/mt6895*
+F:	arch/arm/mach-mediatek/mt6895/
+F:	board/xiaomi/rubens/
+F:	configs/rubens_defconfig
+F:	rubens-build.sh

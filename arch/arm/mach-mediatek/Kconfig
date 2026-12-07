@@ -4,10 +4,19 @@ config SYS_SOC
 	default "mediatek"
 
 config SYS_VENDOR
+	default "xiaomi" if TARGET_MT6895
 	default "mediatek"
 
 choice
 	prompt "MediaTek board select"
+
+config TARGET_MT6895
+	bool "MediaTek MT6895 SoC"
+	select ARM64
+	select LINUX_KERNEL_IMAGE_HEADER
+	help
+	  Support the Xiaomi Redmi K50 (rubens), running after MediaTek LK
+	  with DRAM already initialized.
 
 config TARGET_MT7622
 	bool "MediaTek MT7622 SoC"
@@ -150,6 +159,9 @@ endchoice
 
 if ARM64
 
+config LNX_KRNL_IMG_TEXT_OFFSET_BASE
+	default 0x51000000 if TARGET_MT6895
+
 config MTK_MEM_MAP_DDR_BASE_PHY
 	hex "DDR physical base address"
 	default 0x40000000
@@ -158,6 +170,7 @@ config MTK_MEM_MAP_DDR_BASE_PHY
 
 config MTK_MEM_MAP_DDR_SIZE
 	hex "DDR .size in mem_map"
+	default 0x200000000 if TARGET_MT6895
 	default 0x200000000 if TARGET_MT7987 || TARGET_MT7988 || TARGET_MT8188 || TARGET_MT8195
 	default 0xc0000000 if TARGET_MT8365
 	default 0x80000000 if TARGET_MT7981 || TARGET_MT7986 || TARGET_MT8183
@@ -177,6 +190,7 @@ endif
 
 config SYS_BOARD
 	string "Board name"
+	default "rubens" if TARGET_MT6895
 	default "mt7622" if TARGET_MT7622
 	default "mt7623" if TARGET_MT7623
 	default "mt7629" if TARGET_MT7629

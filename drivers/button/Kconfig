@@ -48,4 +48,18 @@ config BUTTON_QCOM_PMIC
 	  on Qualcomm SoCs. These will be configured as the Enter and Down keys
 	  respectively, allowing navigation of bootmenu with buttons on device.
 
+config BUTTON_MTK_KPD
+	bool "MediaTek SoC keypad buttons"
+	depends on BUTTON
+	help
+	  Enable support for reading keypad matrix buttons (e.g. Volume Down)
+	  from the MediaTek KPD controller.
+
+config BUTTON_MTK_PMIF
+	bool "MediaTek PMIF SPMI PMIC buttons"
+	depends on BUTTON
+	help
+	  Enable support for polling PMIC keys (e.g. Power, Volume Up) over
+	  the MediaTek PMIF SPMI controller.
+
 endmenu

@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: GPL-2.0 OR MIT
+/* Xiaomi Redmi K50 LK handoff, adapted from the Rubens Linux device tree. */
+
+/dts-v1/;
+#include <dt-bindings/input/linux-event-codes.h>
+#include "mt6895.dtsi"
+
+/ {
+	model = "Xiaomi Redmi K50";
+	compatible = "xiaomi,rubens", "mediatek,mt6895";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	dram: memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x2 0x0>;
+	};
+
+	/* The USB2 PHY's 3.3 V rail is already enabled by LK. */
+	vusb33: regulator-vusb33 {
+		compatible = "regulator-fixed";
+		regulator-name = "vusb33";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	/* Shift usable simplefb below top 128px notch/cutout (128 * 5760 = 0xb4000). */
+	simplefb@fcbf3000 {
+		compatible = "simple-framebuffer";
+		reg = <0x0 0xfcbf3000 0x0 0x10e0000>;
+		width = <1440>;
+		height = <3072>;
+		stride = <5760>;
+		rot = <0>;
+		format = "a8r8g8b8";
+		status = "okay";
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* LK reservations from the Rubens Linux device tree. */
+
+		mblock-45-shared-dma-pool-wifi-reserve-memory-dma@bd000000 {
+			reg = <0x00 0xbd000000 0x00 0x1400000>;
+			no-map;
+			compatible = "shared-dma-pool";
+		};
+		mblock-44-consys-emi-reserved@8e500000 {
+			reg = <0x00 0x8e500000 0x00 0x800000>;
+			no-map;
+			compatible = "mediatek,consys_emi_reserved";
+		};
+		mblock-43-sspm-ap-shared@7c1f0000 {
+			reg = <0x00 0x7c1f0000 0x00 0x110000>;
+			no-map;
+			compatible = "mediatek,sspm_ap-shared";
+		};
+		mblock-42-consys-gps-emi@7c500000 {
+			reg = <0x00 0x7c500000 0x00 0x100000>;
+			no-map;
+			compatible = "mediatek,consys_gps_emi";
+		};
+		mblock-41-adsp-shared-reserved@f8000000 {
+			reg = <0x00 0xf8000000 0x00 0x660000>;
+			no-map;
+			compatible = "mediatek,adsp_shared_reserved";
+		};
+		mblock-40-me-vcp-reserved@bee00000 {
+			reg = <0x00 0xbee00000 0x00 0x800000>;
+			no-map;
+			compatible = "mediatek,me_vcp_reserved";
+		};
+		mblock-39-me-gpumputab-pma@78c00000 {
+			reg = <0x00 0x78c00000 0x00 0x1400000>;
+			no-map;
+			compatible = "mediatek,me_GPUmputab_PMA";
+		};
+		mblock-38-me-gpueb-shared@7c300000 {
+			reg = <0x00 0x7c300000 0x00 0x200000>;
+			no-map;
+			compatible = "mediatek,me_GPUEB_SHARED";
+		};
+		mblock-37-adsp-image-reserved@7a000000 {
+			reg = <0x00 0x7a000000 0x00 0x1230000>;
+			no-map;
+			compatible = "mediatek,adsp_image_reserved";
+		};
+		mblock-36-ap-md-c-smem@8a000000 {
+			reg = <0x00 0x8a000000 0x00 0x2360000>;
+			no-map;
+			compatible = "mediatek,ap_md_c_smem";
+		};
+		mblock-35-ap-md-nc-smem@8e000000 {
+			reg = <0x00 0x8e000000 0x00 0x120000>;
+			no-map;
+			compatible = "mediatek,ap_md_nc_smem";
+		};
+		mblock-34-md-mem-usage@ed6e0000 {
+			reg = <0x00 0xed6e0000 0x00 0x920000>;
+			no-map;
+			compatible = "mediatek,md_mem_usage";
+		};
+		mblock-33-md-mem-usage@d4000000 {
+			reg = <0x00 0xd4000000 0x00 0x77d0000>;
+			no-map;
+			compatible = "mediatek,md_mem_usage";
+		};
+		mblock-32-md-mem-usage@d3000000 {
+			reg = <0x00 0xd3000000 0x00 0x240000>;
+			no-map;
+			compatible = "mediatek,md_mem_usage";
+		};
+		mblock-31-md-mem-usage@d0000000 {
+			reg = <0x00 0xd0000000 0x00 0x2630000>;
+			no-map;
+			compatible = "mediatek,md_mem_usage";
+		};
+		mblock-30-ccci-tag-mem@bf6f0000 {
+			reg = <0x00 0xbf6f0000 0x00 0x10000>;
+			no-map;
+			compatible = "mediatek,ccci_tag_mem";
+		};
+		mblock-29-apu-apusys-rv-aee-coredump@8ed90000 {
+			reg = <0x00 0x8ed90000 0x00 0x270000>;
+			no-map;
+			compatible = "mediatek,apu_apusys-rv_aee-coredump";
+		};
+		mblock-28-apu-apusys-rv-secure@8f900000 {
+			reg = <0x00 0x8f900000 0x00 0x700000>;
+			no-map;
+			compatible = "mediatek,apu_apusys-rv_secure";
+		};
+		mblock-27-apu-mvpu-algo@bf700000 {
+			reg = <0x00 0xbf700000 0x00 0x200000>;
+			compatible = "mediatek,apu_mvpu_algo";
+		};
+		mblock-26-mm-ccu-reserved@80000000 {
+			reg = <0x00 0x80000000 0x00 0x100000>;
+			no-map;
+			compatible = "mediatek,mm_ccu_reserved";
+		};
+		mblock-25-reserve-memory-scp-share@8f000000 {
+			reg = <0x00 0x8f000000 0x00 0x6a2000>;
+			no-map;
+			compatible = "mediatek,reserve-memory-scp_share";
+		};
+		mblock-24-scp-reserved@bf900000 {
+			reg = <0x00 0xbf900000 0x00 0x500000>;
+			no-map;
+			compatible = "mediatek,SCP-reserved";
+		};
+		mblock-23-platform-debug-dfdmcu-dump@fc000000 {
+			reg = <0x00 0xfc000000 0x00 0x280000>;
+			no-map;
+			compatible = "mediatek,platform-debug_dfdmcu_dump";
+		};
+		mblock-22-crypto-hw@48401000 {
+			reg = <0x00 0x48401000 0x00 0x1000>;
+			no-map;
+			compatible = "mediatek,crypto_hw";
+		};
+		mblock-21-security-tee-ree@33f000000 {
+			reg = <0x03 0x3f000000 0x00 0xc00000>;
+			no-map;
+			compatible = "mediatek,security_tee_ree";
+		};
+		mblock-20-security-tee-log@33fc00000 {
+			reg = <0x03 0x3fc00000 0x00 0x20000>;
+			no-map;
+			compatible = "mediatek,security_tee_log";
+		};
+		mblock-19-tee-reserved@70000000 {
+			reg = <0x00 0x70000000 0x00 0x6000000>;
+			no-map;
+			compatible = "mediatek,tee-reserved";
+		};
+		mblock-18-tee-secmem@7c600000 {
+			reg = <0x00 0x7c600000 0x00 0x700000>;
+			no-map;
+			compatible = "mediatek,tee-secmem";
+		};
+		mblock-17-mcupm-reserved@7cd00000 {
+			reg = <0x00 0x7cd00000 0x00 0x100000>;
+			no-map;
+			compatible = "mediatek,MCUPM-reserved";
+		};
+		mblock-16-sspm-reserved@7f080000 {
+			reg = <0x00 0x7f080000 0x00 0x180000>;
+			no-map;
+			compatible = "mediatek,SSPM-reserved";
+		};
+		mblock-15-bl31-reserved@48200000 {
+			reg = <0x00 0x48200000 0x00 0x200000>;
+			no-map;
+			compatible = "mediatek,BL31-reserved";
+		};
+		mblock-14-platform-mtksmmu-protpgd@7ce00000 {
+			reg = <0x00 0x7ce00000 0x00 0x2200000>;
+			no-map;
+			compatible = "mediatek,platform_mtksmmu_protpgd";
+		};
+		mblock-13-me-cmdq-reserved@33fe00000 {
+			reg = <0x03 0x3fe00000 0x00 0x100000>;
+			no-map;
+			compatible = "mediatek,me_cmdq_reserved";
+		};
+		mblock-12-framebuffer@fcb3f000 {
+			reg = <0x00 0xfcb3f000 0x00 0x34c0000>;
+			no-map;
+			compatible = "mediatek,framebuffer";
+		};
+		mblock-11-aee-lk@50700000 {
+			reg = <0x00 0x50700000 0x00 0x800000>;
+			compatible = "mediatek,aee_lk";
+		};
+		mblock-10-minirdump@48170000 {
+			reg = <0x00 0x48170000 0x00 0x10000>;
+			no-map;
+			compatible = "mediatek,minirdump";
+		};
+		mblock-8-aee-debug-kinfo@48080000 {
+			reg = <0x00 0x48080000 0x00 0x10000>;
+			no-map;
+			compatible = "mediatek,aee_debug_kinfo";
+		};
+		mblock-7-atf-log-reserved@bfe00000 {
+			reg = <0x00 0xbfe00000 0x00 0x200000>;
+			no-map;
+			compatible = "mediatek,atf-log-reserved";
+		};
+		/* Non-secure LK log_store, documented by Linux rubens-marker-writer. */
+		mblock-6-log-store@7ffbf000 {
+			reg = <0x00 0x7ffbf000 0x00 0x40000>;
+			compatible = "mediatek,log_store";
+		};
+
+		/* Mainline rubens-earlylog persistent buffer. */
+		rubens-earlylog@48180000 {
+			reg = <0x00 0x48180000 0x00 0x40000>;
+			no-map;
+		};
+		mblock-5-gz-log@7f000000 {
+			reg = <0x00 0x7f000000 0x00 0x41000>;
+			compatible = "mediatek,gz-log";
+		};
+		mblock-4-unmap2@7f200000 {
+			reg = <0x00 0x7f200000 0x00 0x400000>;
+			no-map;
+			compatible = "mediatek,unmap2";
+		};
+		mblock-3-gz@7f600000 {
+			reg = <0x00 0x7f600000 0x00 0x900000>;
+			no-map;
+			compatible = "mediatek,gz";
+		};
+		mblock-2-emi-mbist-buf@7ffff000 {
+			reg = <0x00 0x7ffff000 0x00 0x1000>;
+			no-map;
+			compatible = "mediatek,emi_mbist_buf";
+		};
+		mblock-1-dramc-rk0@1bfffe000 {
+			reg = <0x01 0xbfffe000 0x00 0x2000>;
+			no-map;
+			compatible = "mediatek,dramc-rk0";
+		};
+		mblock-2-dramc-rk1@33fffe000 {
+			reg = <0x03 0x3fffe000 0x00 0x2000>;
+			no-map;
+			compatible = "mediatek,dramc-rk1";
+		};
+		mblock-42-debug-met-res-ram@9f7ff000 {
+			reg = <0x00 0x9f7ff000 0x00 0x800000>;
+			no-map;
+			compatible = "mediatek,debug_met_res-ram";
+		};
+		/* pstore/ramoops, matches the downstream Android config */
+		ramoops@48090000 {
+			compatible = "ramoops";
+			reg = <0x00 0x48090000 0x00 0xe0000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x10000>;
+			ecc-size = <0>;
+			no-map;
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&ufshci {
+	status = "okay";
+};
+
+&ssusb {
+	vusb33-supply = <&vusb33>;
+	status = "okay";
+};
+
+&usb_dev {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	mediatek,force-vbus;
+};
+
+&usbphy {
+	status = "okay";
+};
+
+&u2port {
+	mediatek,eye-vrt = <3>;
+	mediatek,eye-term = <3>;
+	mediatek,discth = <0x0b>;
+};
+
+&kp {
+	status = "okay";
+
+	vol-down {
+		label = "Volume Down";
+		linux,code = <KEY_VOLUMEDOWN>;
+		mediatek,key-index = <0>;
+	};
+};
+
+&pmif {
+	status = "okay";
+
+	power {
+		label = "Power";
+		linux,code = <KEY_POWER>;
+		mediatek,spmi-sid = <4>;
+		mediatek,pmic-reg = <0x1e>;
+		mediatek,bit = <1>;
+	};
+
+	vol-up {
+		label = "Volume Up";
+		linux,code = <KEY_VOLUMEUP>;
+		mediatek,spmi-sid = <4>;
+		mediatek,pmic-reg = <0x1e>;
+		mediatek,bit = <3>;
+	};
+};

@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/* LK handoff peripherals from the MT6895 Rubens Linux device tree. */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/phy/phy.h>
+
+/ {
+	compatible = "mediatek,mt6895";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	psci {
+		compatible = "arm,psci-1.0", "arm,psci-0.2";
+		method = "smc";
+	};
+
+	clk26m: clock-26m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+	};
+
+	soc: soc@0 {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0x0 0x0 0x20000000>;
+
+		gic: interrupt-controller@c000000 {
+			compatible = "arm,gic-v3";
+			reg = <0x0c000000 0x40000>, <0x0c040000 0x200000>;
+			#interrupt-cells = <4>;
+			#address-cells = <0>;
+			interrupt-controller;
+		};
+
+		uart0: serial@11001000 {
+			compatible = "mediatek,mt6577-uart";
+			reg = <0x11001000 0x1000>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SPI 141 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "baud", "bus";
+			status = "disabled";
+		};
+
+		/* U-Boot's MTU3 glue expects separate wrapper and MAC nodes. */
+		ssusb: usb@11203e00 {
+			compatible = "mediatek,mtu3";
+			reg = <0x11203e00 0x100>;
+			reg-names = "ippc";
+			clocks = <&clk26m>;
+			clock-names = "sys_ck";
+			phys = <&u2port PHY_TYPE_USB2>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+			status = "disabled";
+
+			usb_dev: usb@11200000 {
+				compatible = "mediatek,ssusb";
+				reg = <0x11200000 0x3e00>;
+				reg-names = "mac";
+				interrupt-parent = <&gic>;
+				interrupts = <GIC_SPI 128 IRQ_TYPE_LEVEL_HIGH 0>;
+			};
+		};
+
+		usbphy: t-phy@11e40000 {
+			compatible = "mediatek,generic-tphy-v2";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0x11e40000 0x1000>;
+			ranges = <0x0 0x11e40000 0x1000>;
+			status = "disabled";
+
+			u2port: usb-phy@0 {
+				reg = <0x0 0x400>;
+				clocks = <&clk26m>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+			};
+		};
+
+		ufshci: ufshci@112b0000 {
+			compatible = "mediatek,mt8183-ufshci";
+			reg = <0x112b0000 0x2300>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SPI 137 IRQ_TYPE_LEVEL_HIGH 0>;
+			/* LK leaves the clocks, regulators and M-PHY running. */
+			status = "disabled";
+		};
+
+		kp: keypad@1c00e000 {
+			compatible = "mediatek,mt6895-kpd";
+			reg = <0x1c00e000 0x1000>;
+			status = "disabled";
+		};
+
+		pmif: pmif@1c804000 {
+			compatible = "mediatek,mt6895-pmif-keys";
+			reg = <0x1c804000 0x1000>;
+			status = "disabled";
+		};
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_LOW 0>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW 0>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW 0>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW 0>;
+		clock-frequency = <13000000>;
+	};
+};

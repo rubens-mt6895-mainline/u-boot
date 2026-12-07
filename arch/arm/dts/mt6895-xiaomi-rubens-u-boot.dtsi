@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-2.0 OR MIT
+
+&soc {
+	bootph-all;
+};
+
+&clk26m {
+	bootph-all;
+};
+
+&uart0 {
+	bootph-all;
+};
+
+&dram {
+	bootph-all;
+};
+
+&ufshci {
+	bootph-all;
+};
+
+/ {
+	reserved-memory {
+		bootph-all;
+	};
+
+	simplefb@fcbf3000 {
+		bootph-all;
+	};
+};
