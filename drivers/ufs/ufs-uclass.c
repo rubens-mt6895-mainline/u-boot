@@ -27,6 +27,7 @@
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/sizes.h>
 
 #include "ufs.h"
 
@@ -57,11 +58,6 @@
 /* Expose the flag value from utp_upiu_query.value */
 #define MASK_QUERY_UPIU_FLAG_LOC 0xFF
 
-#define MAX_PRDT_ENTRY	262144
-
-/* maximum bytes per request */
-#define UFS_MAX_BYTES	(128 * 256 * 1024)
-
 static inline bool ufshcd_is_hba_active(struct ufs_hba *hba);
 static inline void ufshcd_hba_stop(struct ufs_hba *hba);
 static int ufshcd_hba_enable(struct ufs_hba *hba);
@@ -79,6 +75,7 @@ static int ufshcd_wait_for_register(struct ufs_hba *hba, u32 reg, u32 mask,
 	val = val & mask;
 
 	while ((ufshcd_readl(hba, reg) & mask) != val) {
+		schedule();
 		if (get_timer(start) > timeout_ms) {
 			if ((ufshcd_readl(hba, reg) & mask) != val)
 				err = -ETIMEDOUT;
@@ -911,36 +908,50 @@ static int ufshcd_comp_devman_upiu(struct ufs_hba *hba,
 
 static int ufshcd_send_command(struct ufs_hba *hba, unsigned int task_tag)
 {
+	u32 slot = BIT(task_tag);
 	unsigned long start;
-	u32 intr_status;
-	u32 enabled_intr_status;
+	u32 doorbell, status;
+	int ret;
 
-	ufshcd_writel(hba, 1 << task_tag, REG_UTP_TRANSFER_REQ_DOOR_BELL);
+	if (!(ufshcd_readl(hba, REG_UTP_TRANSFER_REQ_LIST_RUN_STOP) &
+	      UTP_TRANSFER_REQ_LIST_RUN_STOP_BIT))
+		return -EIO;
+	ufshcd_writel(hba, slot, REG_UTP_TRANSFER_REQ_DOOR_BELL);
 
 	/* Make sure doorbell reg is updated before reading interrupt status */
 	wmb();
 
 	start = get_timer(0);
-	do {
+	for (;;) {
 		schedule();
-		intr_status = ufshcd_readl(hba, REG_INTERRUPT_STATUS);
-		enabled_intr_status = intr_status & hba->intr_mask;
-		ufshcd_writel(hba, intr_status, REG_INTERRUPT_STATUS);
+		doorbell = ufshcd_readl(hba, REG_UTP_TRANSFER_REQ_DOOR_BELL);
+		status = ufshcd_readl(hba, REG_INTERRUPT_STATUS);
+		if (status)
+			ufshcd_writel(hba, status, REG_INTERRUPT_STATUS);
 
+		if (status & hba->intr_mask & UFSHCD_ERROR_MASK) {
+			ret = -EIO;
+			break;
+		}
+		/* The doorbell identifies our slot. The IRQ can be stale. */
+		if (!(doorbell & slot))
+			return 0;
 		if (get_timer(start) > 10000) {
-			dev_err(hba->dev, "Timedout waiting for UTP response\n");
-			return -ETIMEDOUT;
+			ret = -ETIMEDOUT;
+			break;
 		}
+	}
 
-		if (enabled_intr_status & UFSHCD_ERROR_MASK) {
-			dev_err(hba->dev, "Error in status:%08x\n",
-				enabled_intr_status);
-
-			return -1;
-		}
-	} while (!(enabled_intr_status & UTP_TRANSFER_REQ_COMPL));
-
-	return 0;
+	dev_err(hba->dev, "UTP error %d, IS=%08x DBR=%08x\n", ret, status, doorbell);
+	if (doorbell & slot) {
+		/* Retire the DMA before the caller can reuse the tag or buffer. */
+		ufshcd_writel(hba, hba->quirks & UFSHCI_QUIRK_BROKEN_REQ_LIST_CLR ?
+			      slot : ~slot, REG_UTP_TRANSFER_REQ_LIST_CLEAR);
+		if (ufshcd_wait_for_register(hba, REG_UTP_TRANSFER_REQ_DOOR_BELL,
+					     slot, 0, 1000))
+			ufshcd_hba_stop(hba);
+	}
+	return ret;
 }
 
 /**
@@ -1617,9 +1628,10 @@ static inline void prepare_prdt_desc(struct ufs_hba *hba,
 {
 	dma_addr_t da = dev_phys_to_bus(hba->dev, (phys_addr_t)(uintptr_t)buf);
 
-	entry->size = cpu_to_le32(len) | GENMASK(1, 0);
+	entry->size = cpu_to_le32(len | GENMASK(1, 0));
 	entry->base_addr = cpu_to_le32(lower_32_bits(da));
 	entry->upper_addr = cpu_to_le32(upper_32_bits(da));
+	entry->reserved = 0;
 }
 
 static void prepare_prdt_table(struct ufs_hba *hba, struct scsi_cmd *pccb)
@@ -1637,19 +1649,19 @@ static void prepare_prdt_table(struct ufs_hba *hba, struct scsi_cmd *pccb)
 		return;
 	}
 
-	table_length = DIV_ROUND_UP(pccb->datalen, MAX_PRDT_ENTRY);
+	table_length = DIV_ROUND_UP(pccb->datalen, PRDT_DATA_BYTE_COUNT_MAX);
 	buf = pccb->pdata;
 	i = table_length;
 	while (--i) {
 		prepare_prdt_desc(hba, &prd_table[table_length - i - 1], buf,
-				  MAX_PRDT_ENTRY - 1);
-		buf += MAX_PRDT_ENTRY;
-		datalen -= MAX_PRDT_ENTRY;
+				  PRDT_DATA_BYTE_COUNT_MAX - 1);
+		buf += PRDT_DATA_BYTE_COUNT_MAX;
+		datalen -= PRDT_DATA_BYTE_COUNT_MAX;
 	}
 
 	prepare_prdt_desc(hba, &prd_table[table_length - i - 1], buf, datalen - 1);
 
-	req_desc->prd_table_length = table_length;
+	req_desc->prd_table_length = cpu_to_le16(table_length);
 	ufshcd_cache_flush(prd_table, sizeof(*prd_table) * table_length);
 	ufshcd_cache_flush(req_desc, sizeof(*req_desc));
 }
@@ -1661,15 +1673,20 @@ static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 	int ocs, result = 0;
 	u8 scsi_status;
 
+	if (pccb->datalen > CONFIG_UFS_MAX_TRANSFER_SIZE)
+		return -E2BIG;
+
 	ufshcd_prepare_req_desc_hdr(hba, &upiu_flags, pccb->dma_dir);
 	ufshcd_prepare_utp_scsi_cmd_upiu(hba, pccb, upiu_flags);
 	prepare_prdt_table(hba, pccb);
 
-	ufshcd_cache_flush(pccb->pdata, pccb->datalen);
+	if (pccb->datalen)
+		ufshcd_cache_flush(pccb->pdata, pccb->datalen);
 
 	ocs = ufshcd_send_command(hba, TASK_TAG);
 
-	ufshcd_cache_invalidate(pccb->pdata, pccb->datalen);
+	if (pccb->datalen && pccb->dma_dir == DMA_FROM_DEVICE)
+		ufshcd_cache_invalidate(pccb->pdata, pccb->datalen);
 
 	if (ocs)
 		return ocs;
@@ -2189,7 +2206,7 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 	scsi_plat = dev_get_uclass_plat(scsi_dev);
 	scsi_plat->max_id = UFSHCD_MAX_ID;
 	scsi_plat->max_lun = UFS_MAX_LUNS;
-	scsi_plat->max_bytes_per_req = UFS_MAX_BYTES;
+	scsi_plat->max_bytes_per_req = CONFIG_UFS_MAX_TRANSFER_SIZE;
 
 	hba->dev = ufs_dev;
 	hba->ops = hba_ops;

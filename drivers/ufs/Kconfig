@@ -8,6 +8,15 @@ config UFS
 	  This selects support for Universal Flash Subsystem (UFS).
 	  Say Y here if you want UFS Support.
 
+config UFS_MAX_TRANSFER_SIZE
+	hex "Maximum bytes per UFS SCSI request"
+	depends on UFS
+	range 0x1000 0x2000000
+	default 0x2000000
+	help
+	  Limit the amount of data sent in one command. The host PRDT holds
+	  up to 128 segments of 256 KiB each.
+
 config UFS_AMD_VERSAL2
 	bool "AMD Versal Gen 2 UFS controller platform driver"
 	depends on UFS && ZYNQMP_FIRMWARE

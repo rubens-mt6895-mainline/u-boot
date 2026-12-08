@@ -468,7 +468,8 @@ void fastboot_mmc_flash_write(const char *cmd, void *download_buffer,
 
 	if (is_sparse_image(download_buffer)) {
 		fastboot_block_write_sparse_image(dev_desc, &info, cmd,
-						  download_buffer, response);
+						  download_buffer, download_bytes,
+						  response);
 	} else {
 		fastboot_block_write_raw_image(dev_desc, &info, cmd, download_buffer,
 					       download_bytes, response);

@@ -191,7 +191,7 @@ void fastboot_spi_flash_write(const char *cmd, void *download_buffer,
 		       sparse.start);
 
 		ret = write_sparse_image(&sparse, cmd, download_buffer,
-					 response);
+					 download_bytes, response);
 	} else {
 		printf("Flashing raw image at offset " LBAFU "\n",
 		       part_info.start);

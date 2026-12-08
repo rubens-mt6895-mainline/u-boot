@@ -206,12 +206,12 @@ config IMAGE_SPARSE
 	bool
 
 config IMAGE_SPARSE_FILLBUF_SIZE
-	hex "Android sparse image CHUNK_TYPE_FILL buffer size"
+	hex "Android sparse image write buffer size"
 	default 0x80000
 	depends on IMAGE_SPARSE
 	help
-	  Set the size of the fill buffer used when processing CHUNK_TYPE_FILL
-	  chunks.
+	  Maximum staging buffer size in bytes for consecutive RAW and FILL
+	  chunks. Larger buffers reduce synchronous writes to block storage.
 
 config USE_PRIVATE_LIBGCC
 	bool "Use private libgcc"

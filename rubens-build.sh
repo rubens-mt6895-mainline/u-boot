@@ -30,7 +30,7 @@ make "${make_args[@]}" rubens_defconfig
 
 # Use U-Boot's regular .env preprocessor on a generated copy of the board env.
 bootargs=$(cat "$DISTRO/boot/bootargs")
-awk -v args="$bootargs" '/^rubens_bootargs=/ { print "rubens_bootargs=" args; next } { print }' \
+awk -v args="$bootargs" '/^rubens_bootargs=/ { print "bootargs=" args; print "rubens_bootargs=" args; next } { print }' \
     "$UBOOT/board/xiaomi/rubens/rubens.env" > "$OUT/rubens.env"
 
 printf '\n== Build AArch64 U-Boot ==\n'

@@ -37,282 +37,256 @@
 #include <config.h>
 #include <blk.h>
 #include <image-sparse.h>
-#include <div64.h>
 #include <log.h>
 #include <malloc.h>
 #include <part.h>
 #include <sparse_format.h>
 #include <asm/cache.h>
 
-#include <linux/math64.h>
 #include <linux/err.h>
 
-static void default_log(const char *ignored, char *response) {}
+/* Device blocks staged between two writes. A DONT_CARE always ends a run. */
+struct sparse_writer {
+	struct sparse_storage *info;
+	lbaint_t offset;
+	lbaint_t capacity;
+	lbaint_t pending;
+	u8 *buf;
+	bool uniform;
+	u32 fill;
+};
 
-static lbaint_t write_sparse_chunk_raw(struct sparse_storage *info,
-				       lbaint_t blk, lbaint_t blkcnt,
-				       void *data,
-				       char *response)
+static int sparse_advance(struct sparse_writer *w, lbaint_t blocks,
+			  const void *buf)
 {
-	lbaint_t n = blkcnt, write_blks, blks = 0;
-	lbaint_t aligned_buf_blks = FASTBOOT_MAX_BLK_WRITE;
-	uint32_t *aligned_buf = NULL;
+	struct sparse_storage *info = w->info;
+	lbaint_t remaining = info->size - w->offset;
+	lbaint_t used;
 
-	if (CONFIG_IS_ENABLED(SYS_DCACHE_OFF)) {
-		write_blks = info->write(info, blk, n, data);
-		if (write_blks < n)
-			goto write_fail;
+	if (blocks > remaining)
+		return -EFBIG;
 
-		return write_blks;
+	if (!blocks)
+		return 0;
+	if (buf)
+		used = info->write(info, info->start + w->offset, blocks, buf);
+	else
+		used = info->reserve(info, info->start + w->offset, blocks);
+	/* NAND may consume additional physical blocks for bad blocks. */
+	if (IS_ERR_VALUE(used) || used < blocks || used > remaining) {
+		printf("Sparse %s at block " LBAFU ": requested " LBAFU
+		       ", backend returned %lld\n", buf ? "write" : "reserve",
+		       info->start + w->offset, blocks, (long long)used);
+		return -EIO;
 	}
-
-	aligned_buf = memalign(ARCH_DMA_MINALIGN, info->blksz * aligned_buf_blks);
-	if (!aligned_buf) {
-		info->mssg("Malloc failed for: CHUNK_TYPE_RAW", response);
-		return -ENOMEM;
-	}
-
-	while (blkcnt > 0) {
-		n = min(aligned_buf_blks, blkcnt);
-		memcpy(aligned_buf, data, n * info->blksz);
-
-		/* write_blks might be > n due to NAND bad-blocks */
-		write_blks = info->write(info, blk + blks, n, aligned_buf);
-		if (write_blks < n) {
-			free(aligned_buf);
-			goto write_fail;
-		}
-
-		blks += write_blks;
-		data += n * info->blksz;
-		blkcnt -= n;
-	}
-
-	free(aligned_buf);
-	return blks;
-
-write_fail:
-	if (IS_ERR_VALUE(write_blks)) {
-		printf("%s: Write failed, block #" LBAFU " [" LBAFU "] (%lld)\n",
-		       __func__, blk + blks, n, (long long)write_blks);
-		info->mssg("flash write failure", response);
-		return write_blks;
-	}
-
-	/* write_blks < n */
-	printf("%s: Write failed, block #" LBAFU " [" LBAFU "]\n",
-	       __func__, blk + blks, n);
-	info->mssg("flash write failure(incomplete)", response);
-	return -1;
+	w->offset += used;
+	return 0;
 }
 
-int write_sparse_image(struct sparse_storage *info,
-		       const char *part_name, void *data, char *response)
+static int sparse_flush(struct sparse_writer *w)
 {
-	lbaint_t blk;
-	lbaint_t blkcnt;
-	lbaint_t blks;
-	uint64_t bytes_written = 0;
-	unsigned int chunk;
-	unsigned int offset;
-	uint64_t chunk_data_sz;
-	uint32_t *fill_buf = NULL;
-	uint32_t fill_val;
-	sparse_header_t *sparse_header;
-	chunk_header_t *chunk_header;
-	uint32_t total_blocks = 0;
-	int fill_buf_num_blks;
-	int i;
-	int j;
+	int ret;
 
-	fill_buf_num_blks = CONFIG_IMAGE_SPARSE_FILLBUF_SIZE / info->blksz;
+	if (!w->pending)
+		return 0;
 
-	/* Read and skip over sparse image header */
-	sparse_header = (sparse_header_t *)data;
+	ret = sparse_advance(w, w->pending, w->buf);
+	w->pending = 0;
+	return ret;
+}
 
-	data += sparse_header->file_hdr_sz;
-	if (sparse_header->file_hdr_sz > sizeof(sparse_header_t)) {
-		/*
-		 * Skip the remaining bytes in a header that is longer than
-		 * we expected.
-		 */
-		data += (sparse_header->file_hdr_sz - sizeof(sparse_header_t));
+/* Cache a whole buffer of one FILL word across consecutive long runs. */
+static void sparse_stage(struct sparse_writer *w, lbaint_t blocks,
+			 const u8 *raw, u32 fill)
+{
+	size_t blksz = w->info->blksz;
+	size_t bytes = blocks * blksz;
+	u32 *dst = (u32 *)(w->buf + w->pending * blksz);
+
+	if (!raw && w->uniform && w->fill == fill)
+		return;
+	if (raw) {
+		memcpy(dst, raw, bytes);
+	} else if (!fill) {
+		memset(dst, 0, bytes);
+	} else {
+		for (size_t i = 0; i < bytes / sizeof(fill); i++)
+			dst[i] = fill;
 	}
+	w->uniform = !raw && blocks == w->capacity;
+	w->fill = fill;
+}
 
-	if (!info->mssg)
-		info->mssg = default_log;
+static int sparse_append(struct sparse_writer *w, lbaint_t blocks,
+			 const u8 *raw, u32 fill)
+{
+	size_t blksz = w->info->blksz;
 
-	debug("=== Sparse Image Header ===\n");
-	debug("magic: 0x%x\n", sparse_header->magic);
-	debug("major_version: 0x%x\n", sparse_header->major_version);
-	debug("minor_version: 0x%x\n", sparse_header->minor_version);
-	debug("file_hdr_sz: %d\n", sparse_header->file_hdr_sz);
-	debug("chunk_hdr_sz: %d\n", sparse_header->chunk_hdr_sz);
-	debug("blk_sz: %d\n", sparse_header->blk_sz);
-	debug("total_blks: %d\n", sparse_header->total_blks);
-	debug("total_chunks: %d\n", sparse_header->total_chunks);
+	while (blocks) {
+		lbaint_t n = min(blocks, w->capacity - w->pending);
+		int ret;
 
-	/*
-	 * Verify that the sparse block size is a multiple of our
-	 * storage backend block size
-	 */
-	div_u64_rem(sparse_header->blk_sz, info->blksz, &offset);
-	if (offset) {
-		printf("%s: Sparse image block size issue [%u]\n",
-		       __func__, sparse_header->blk_sz);
-		info->mssg("sparse image block size issue", response);
-		return -1;
+		/* Whole aligned RAW batches can go directly to the device. */
+		if (raw && !w->pending && n == w->capacity &&
+		    (CONFIG_IS_ENABLED(SYS_DCACHE_OFF) ||
+		     (IS_ALIGNED((uintptr_t)raw, ARCH_DMA_MINALIGN) &&
+		      IS_ALIGNED(n * blksz, ARCH_DMA_MINALIGN)))) {
+			ret = sparse_advance(w, n, raw);
+		} else {
+			if (!w->buf) {
+				w->buf = memalign(ARCH_DMA_MINALIGN,
+						  ALIGN(w->capacity * blksz,
+							ARCH_DMA_MINALIGN));
+				if (!w->buf) {
+					if (w->capacity == 1)
+						return -ENOMEM;
+					w->capacity /= 2;
+					continue;
+				}
+			}
+
+			sparse_stage(w, n, raw, fill);
+			w->pending += n;
+			ret = w->pending == w->capacity ? sparse_flush(w) : 0;
+		}
+		if (ret)
+			return ret;
+		if (raw)
+			raw += n * blksz;
+		blocks -= n;
 	}
+	return 0;
+}
 
+static int sparse_decode(struct sparse_writer *w, const u8 *data, size_t length,
+			 u64 *bytes_written)
+{
+	struct sparse_storage *info = w->info;
+	sparse_header_t header;
+	u32 sparse_blksz, left, chunks;
+	u16 file_hdr_sz, chunk_hdr_sz;
+	u32 ratio;
+	int ret;
+
+	if (length < sizeof(header))
+		return -EINVAL;
+	memcpy(&header, data, sizeof(header));
+	file_hdr_sz = le16_to_cpu(header.file_hdr_sz);
+	chunk_hdr_sz = le16_to_cpu(header.chunk_hdr_sz);
+	sparse_blksz = le32_to_cpu(header.blk_sz);
+	left = le32_to_cpu(header.total_blks);
+	chunks = le32_to_cpu(header.total_chunks);
+	if (le32_to_cpu(header.magic) != SPARSE_HEADER_MAGIC ||
+	    le16_to_cpu(header.major_version) != 1 ||
+	    file_hdr_sz < sizeof(header) || file_hdr_sz > length ||
+	    chunk_hdr_sz < sizeof(chunk_header_t))
+		return -EINVAL;
+	if (!info->blksz || info->blksz % sizeof(u32) ||
+	    !sparse_blksz || sparse_blksz % info->blksz)
+		return -EINVAL;
+	ratio = sparse_blksz / info->blksz;
+	if ((u64)left * ratio > info->size ||
+	    (info->size && info->size - 1 > (lbaint_t)-1 - info->start))
+		return -EFBIG;
+
+	w->capacity = max_t(lbaint_t, 1, CONFIG_IMAGE_SPARSE_FILLBUF_SIZE /
+			    info->blksz);
+	w->capacity = min_t(lbaint_t, w->capacity, FASTBOOT_MAX_BLK_WRITE);
+	w->capacity = min_t(lbaint_t, w->capacity, (u64)left * ratio);
+	data += file_hdr_sz;
+	length -= file_hdr_sz;
 	puts("Flashing Sparse Image\n");
 
-	/* Start processing chunks */
-	blk = info->start;
-	for (chunk = 0; chunk < sparse_header->total_chunks; chunk++) {
-		/* Read and skip over chunk header */
-		chunk_header = (chunk_header_t *)data;
-		data += sizeof(chunk_header_t);
+	while (chunks--) {
+		chunk_header_t chunk;
+		u32 total, count, fill;
+		lbaint_t blocks;
+		const u8 *payload;
+		u16 type;
 
-		if (chunk_header->chunk_type != CHUNK_TYPE_RAW) {
-			debug("=== Chunk Header ===\n");
-			debug("chunk_type: 0x%x\n", chunk_header->chunk_type);
-			debug("chunk_data_sz: 0x%x\n", chunk_header->chunk_sz);
-			debug("total_size: 0x%x\n", chunk_header->total_sz);
-		}
+		if (length < chunk_hdr_sz)
+			return -EINVAL;
+		memcpy(&chunk, data, sizeof(chunk));
+		type = le16_to_cpu(chunk.chunk_type);
+		total = le32_to_cpu(chunk.total_sz);
+		count = le32_to_cpu(chunk.chunk_sz);
+		debug("Sparse chunk %#x: %u blocks, %u encoded bytes\n",
+		      type, count, total);
+		if (total < chunk_hdr_sz || total > length || count > left)
+			return -EINVAL;
+		blocks = (lbaint_t)count * ratio;
+		left -= count;
+		payload = data + chunk_hdr_sz;
 
-		if (sparse_header->chunk_hdr_sz > sizeof(chunk_header_t)) {
-			/*
-			 * Skip the remaining bytes in a header that is longer
-			 * than we expected.
-			 */
-			data += (sparse_header->chunk_hdr_sz -
-				 sizeof(chunk_header_t));
-		}
-
-		chunk_data_sz = ((u64)sparse_header->blk_sz) * chunk_header->chunk_sz;
-		blkcnt = DIV_ROUND_UP_ULL(chunk_data_sz, info->blksz);
-		switch (chunk_header->chunk_type) {
+		switch (type) {
 		case CHUNK_TYPE_RAW:
-			if (chunk_header->total_sz !=
-			    (sparse_header->chunk_hdr_sz + chunk_data_sz)) {
-				info->mssg("Bogus chunk size for chunk type Raw",
-					   response);
-				return -1;
-			}
-
-			if (blk + blkcnt > info->start + info->size) {
-				printf(
-				    "%s: Request would exceed partition size!\n",
-				    __func__);
-				info->mssg("Request would exceed partition size!",
-					   response);
-				return -1;
-			}
-
-			blks = write_sparse_chunk_raw(info, blk, blkcnt,
-						      data, response);
-			if (IS_ERR_VALUE(blks))
-				return -1;
-
-			blk += blks;
-			bytes_written += ((u64)blkcnt) * info->blksz;
-			total_blocks += chunk_header->chunk_sz;
-			data += chunk_data_sz;
+			if (total - chunk_hdr_sz != (u64)count * sparse_blksz)
+				return -EINVAL;
+			ret = sparse_append(w, blocks, payload, 0);
 			break;
-
 		case CHUNK_TYPE_FILL:
-			if (chunk_header->total_sz !=
-			    (sparse_header->chunk_hdr_sz + sizeof(uint32_t))) {
-				info->mssg("Bogus chunk size for chunk type FILL", response);
-				return -1;
-			}
-
-			fill_buf = (uint32_t *)
-				   memalign(ARCH_DMA_MINALIGN,
-					    ROUNDUP(
-						info->blksz * fill_buf_num_blks,
-						ARCH_DMA_MINALIGN));
-			if (!fill_buf) {
-				info->mssg("Malloc failed for: CHUNK_TYPE_FILL",
-					   response);
-				return -1;
-			}
-
-			fill_val = *(uint32_t *)data;
-			data = (char *)data + sizeof(uint32_t);
-
-			for (i = 0;
-			     i < (info->blksz * fill_buf_num_blks /
-				  sizeof(fill_val));
-			     i++)
-				fill_buf[i] = fill_val;
-
-			if (blk + blkcnt > info->start + info->size) {
-				printf(
-				    "%s: Request would exceed partition size!\n",
-				    __func__);
-				info->mssg("Request would exceed partition size!",
-					   response);
-				return -1;
-			}
-
-			for (i = 0; i < blkcnt;) {
-				j = blkcnt - i;
-				if (j > fill_buf_num_blks)
-					j = fill_buf_num_blks;
-				blks = info->write(info, blk, j, fill_buf);
-				/* blks might be > j (eg. NAND bad-blocks) */
-				if (blks < j) {
-					printf("%s: %s " LBAFU " [%d]\n",
-					       __func__,
-					       "Write failed, block #",
-					       blk, j);
-					info->mssg("flash write failure",
-						   response);
-					free(fill_buf);
-					return -1;
-				}
-				blk += blks;
-				i += j;
-			}
-			bytes_written += ((u64)blkcnt) * info->blksz;
-			total_blocks += DIV_ROUND_UP_ULL(chunk_data_sz,
-							 sparse_header->blk_sz);
-			free(fill_buf);
+			if (total - chunk_hdr_sz != sizeof(fill))
+				return -EINVAL;
+			memcpy(&fill, payload, sizeof(fill));
+			ret = sparse_append(w, blocks, NULL, fill);
 			break;
-
 		case CHUNK_TYPE_DONT_CARE:
-			blk += info->reserve(info, blk, blkcnt);
-			total_blocks += chunk_header->chunk_sz;
+			if (total != chunk_hdr_sz)
+				return -EINVAL;
+			ret = sparse_flush(w);
+			if (!ret)
+				ret = sparse_advance(w, blocks, NULL);
 			break;
-
 		case CHUNK_TYPE_CRC32:
-			if (chunk_header->total_sz !=
-			    sparse_header->chunk_hdr_sz + sizeof(uint32_t)) {
-				info->mssg("Bogus chunk size for chunk type CRC32",
-					   response);
-				return -1;
-			}
-			total_blocks += chunk_header->chunk_sz;
-			data += chunk_data_sz;
+			if (count || total - chunk_hdr_sz != sizeof(u32))
+				return -EINVAL;
+			ret = 0;
 			break;
-
 		default:
-			printf("%s: Unknown chunk type: %x\n", __func__,
-			       chunk_header->chunk_type);
-			info->mssg("Unknown chunk type", response);
-			return -1;
+			return -EINVAL;
 		}
+
+		if (ret)
+			return ret;
+		if (type == CHUNK_TYPE_RAW || type == CHUNK_TYPE_FILL)
+			*bytes_written += (u64)count * sparse_blksz;
+		data += total;
+		length -= total;
 	}
 
-	debug("Wrote %d blocks, expected to write %d blocks\n",
-	      total_blocks, sparse_header->total_blks);
-	printf("........ wrote %llu bytes to '%s'\n", bytes_written, part_name);
+	if (left)
+		return -EINVAL;
+	return sparse_flush(w);
+}
 
-	if (total_blocks != sparse_header->total_blks) {
-		info->mssg("sparse image write failure", response);
-		return -1;
+int write_sparse_image(struct sparse_storage *info, const char *part_name,
+		       const void *data, size_t length, char *response)
+{
+	struct sparse_writer writer = { .info = info };
+	u64 bytes_written = 0;
+	const char *error;
+	int ret;
+
+	ret = sparse_decode(&writer, data, length, &bytes_written);
+	free(writer.buf);
+	switch (ret) {
+	case 0:
+		printf("........ wrote %llu bytes to '%s'\n", bytes_written, part_name);
+		return 0;
+	case -ENOMEM:
+		error = "Malloc failed for sparse write buffer";
+		break;
+	case -EFBIG:
+		error = "Request would exceed partition size!";
+		break;
+	case -EIO:
+		error = "flash write failure";
+		break;
+	default:
+		error = "Invalid sparse image";
 	}
-
-	return 0;
+	printf("%s: %s\n", __func__, error);
+	if (info->mssg)
+		info->mssg(error, response);
+	return ret;
 }

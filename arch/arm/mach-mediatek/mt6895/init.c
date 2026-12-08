@@ -2,6 +2,7 @@
 
 #include <cpu_func.h>
 #include <cyclic.h>
+#include <env.h>
 #include <fdtdec.h>
 #include <init.h>
 #include <scsi.h>
@@ -19,6 +20,11 @@
 
 #define RUBENS_RAM_START	0x51000000UL
 #define RUBENS_RAM_TOP		0x70000000UL
+#define MT6895_WDT_MODE		0x1c007000UL
+#define MT6895_WDT_LENGTH	(MT6895_WDT_MODE + 0x04)
+#define MT6895_WDT_RESTART	(MT6895_WDT_MODE + 0x08)
+#define MT6895_WDT_STATUS	(MT6895_WDT_MODE + 0x0c)
+#define MT6895_WDT_RELOAD_KEY	0x1971
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -104,17 +110,21 @@ static struct cyclic_info rubens_wdt_cyc;
 
 static void rubens_wdt_kick(struct cyclic_info *c)
 {
-	if (readl(0x1c007000UL) & BIT(0))
-		writel(0x1971, 0x1c007008UL);
+	/* LK reloads TOPRGU unconditionally. RESTART does not enable it. */
+	writel(MT6895_WDT_RELOAD_KEY, MT6895_WDT_RESTART);
+}
+
+int mach_cpu_init(void)
+{
+	/* Cover relocation and heap initialization before cyclic is available. */
+	rubens_wdt_kick(NULL);
+	return 0;
 }
 
 int board_early_init_r(void)
 {
-	if (readl(0x1c007000UL) & BIT(0)) {
-		writel(0x1971, 0x1c007008UL);
-		cyclic_register(&rubens_wdt_cyc, rubens_wdt_kick,
-				1000000ULL, "mtk_wdt");
-	}
+	rubens_wdt_kick(NULL);
+	cyclic_register(&rubens_wdt_cyc, rubens_wdt_kick, 1000000, "mtk_wdt");
 
 	return 0;
 }
@@ -122,6 +132,7 @@ int board_early_init_r(void)
 static u32 rubens_disp_frames;
 static int rubens_disp_err;
 
+/* udelay() runs the cyclic video callback, which can start another frame. */
 static int rubens_wait_dsi_idle(void)
 {
 	ulong t0 = timer_get_us();
@@ -129,7 +140,7 @@ static int rubens_wait_dsi_idle(void)
 	while (readl(0x1401700cUL) & BIT(31)) {
 		if (timer_get_us() - t0 > 50000)
 			return -ETIMEDOUT;
-		udelay(50);
+		__udelay(50);
 	}
 	return 0;
 }
@@ -143,7 +154,7 @@ static int rubens_wait_dsi_te(void)
 	while (!(readl(0x1401700cUL) & BIT(2))) {
 		if (timer_get_us() - t0 > 50000)
 			return -ETIMEDOUT;
-		udelay(50);
+		__udelay(50);
 	}
 	return 0;
 }
@@ -231,9 +242,14 @@ int board_video_sync(struct udevice *vid)
 
 int board_late_init(void)
 {
+	char state[64];
 	int ret;
 
 	rubens_wdt_kick(NULL);
+	snprintf(state, sizeof(state), "mode=%08x length=%08x status=%08x",
+		 readl(MT6895_WDT_MODE), readl(MT6895_WDT_LENGTH),
+		 readl(MT6895_WDT_STATUS));
+	env_set("fastboot.toprgu-at-boot", state);
 
 	ret = ufs_probe_dev(0);
 	if (!ret)

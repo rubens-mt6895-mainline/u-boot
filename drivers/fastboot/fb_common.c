@@ -48,7 +48,7 @@ void fastboot_response(const char *tag, char *response,
 	if (format) {
 		va_start(args, format);
 		vsnprintf(response + strlen(response),
-			  FASTBOOT_RESPONSE_LEN - strlen(response) - 1,
+			  FASTBOOT_RESPONSE_LEN - strlen(response),
 			  format, args);
 		va_end(args);
 	}

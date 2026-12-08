@@ -29,7 +29,7 @@ static void getvar_partition_type(char *part_name, char *response);
 static void getvar_partition_size(char *part_name, char *response);
 static void getvar_is_userspace(char *var_parameter, char *response);
 
-static const struct {
+static const struct getvar_entry {
 	const char *variable;
 	bool list;
 	void (*dispatch)(char *var_parameter, char *response);
@@ -76,7 +76,7 @@ static const struct {
 		.dispatch = getvar_has_slot,
 		.list = false
 #endif
-#if IS_ENABLED(CONFIG_FASTBOOT_FLASH_MMC)
+#if IS_ENABLED(CONFIG_FASTBOOT_FLASH_MMC) || IS_ENABLED(CONFIG_FASTBOOT_FLASH_BLOCK)
 	}, {
 		.variable = "partition-type",
 		.dispatch = getvar_partition_type,
@@ -109,7 +109,7 @@ static const struct {
  * Return: Partition number or negative value on error
  */
 static int getvar_get_part_info(const char *part_name, char *response,
-				size_t *size)
+				u64 *size)
 {
 	int r;
 	struct blk_desc *dev_desc;
@@ -120,12 +120,12 @@ static int getvar_get_part_info(const char *part_name, char *response,
 		r = fastboot_block_get_part_info(part_name, &dev_desc, &disk_part,
 						 response);
 		if (r >= 0 && size)
-			*size = disk_part.size * disk_part.blksz;
+			*size = (u64)disk_part.size * disk_part.blksz;
 	} else if (IS_ENABLED(CONFIG_FASTBOOT_FLASH_MMC)) {
 		r = fastboot_mmc_get_part_info(part_name, &dev_desc, &disk_part,
 					       response);
 		if (r >= 0 && size)
-			*size = disk_part.size * disk_part.blksz;
+			*size = (u64)disk_part.size * disk_part.blksz;
 	} else if (IS_ENABLED(CONFIG_FASTBOOT_FLASH_NAND)) {
 		r = fastboot_nand_get_part_info(part_name, &part_info, response);
 		if (r >= 0 && size)
@@ -134,7 +134,7 @@ static int getvar_get_part_info(const char *part_name, char *response,
 		r = fastboot_spi_flash_get_part_info(part_name, &disk_part,
 						     response);
 		if (r >= 0 && size)
-			*size = disk_part.size * disk_part.blksz;
+			*size = (u64)disk_part.size * disk_part.blksz;
 	} else {
 		fastboot_fail("this storage is not supported in bootloader", response);
 		r = -ENODEV;
@@ -201,62 +201,68 @@ static void getvar_current_slot(char *var_parameter, char *response)
 
 static void __maybe_unused getvar_has_slot(char *part_name, char *response)
 {
-	char part_name_wslot[PART_NAME_LEN];
-	size_t len;
-	int r;
+	char slotted[PART_NAME_LEN];
+	int len;
 
-	if (!part_name || part_name[0] == '\0')
-		goto fail;
-
-	/* part_name_wslot = part_name + "_a" */
-	len = strlcpy(part_name_wslot, part_name, PART_NAME_LEN - 3);
-	if (len >= PART_NAME_LEN - 3)
-		goto fail;
-	strcat(part_name_wslot, "_a");
-
-	r = getvar_get_part_info(part_name_wslot, response, NULL);
-	if (r >= 0) {
-		fastboot_okay("yes", response); /* part exists and slotted */
+	if (!part_name || !part_name[0] || strlen(part_name) >= PART_NAME_LEN) {
+		fastboot_fail("invalid partition name", response);
 		return;
 	}
 
-	r = getvar_get_part_info(part_name, response, NULL);
-	if (r >= 0)
-		fastboot_okay("no", response); /* part exists but not slotted */
+	len = snprintf(slotted, sizeof(slotted), "%s_a", part_name);
+	if (len < sizeof(slotted)) {
+		if (getvar_get_part_info(slotted, response, NULL) >= 0)
+			goto slotted;
+		slotted[len - 1] = 'b';
+		if (getvar_get_part_info(slotted, response, NULL) >= 0)
+			goto slotted;
+	}
 
-	/* At this point response is filled with okay or fail string */
+	if (getvar_get_part_info(part_name, response, NULL) >= 0)
+		fastboot_okay("no", response);
 	return;
 
-fail:
-	fastboot_fail("invalid partition name", response);
+slotted:
+	fastboot_okay("yes", response);
+}
+
+static void partition_type_response(struct blk_desc *desc, int part, char *response)
+{
+	if (fs_set_blk_dev_with_part(desc, part) < 0) {
+		fastboot_okay("raw", response);
+		return;
+	}
+
+	fastboot_okay(fs_get_type_name(), response);
+	fs_close();
 }
 
 static void __maybe_unused getvar_partition_type(char *part_name, char *response)
 {
-	int r;
-	struct blk_desc *dev_desc;
-	struct disk_partition part_info;
+	struct blk_desc *desc;
+	struct disk_partition info;
+	int part;
 
-	r = fastboot_mmc_get_part_info(part_name, &dev_desc, &part_info,
-				       response);
-	if (r >= 0) {
-		r = fs_set_blk_dev_with_part(dev_desc, r);
-		if (r < 0)
-			/* If we don't know then just default to raw */
-			fastboot_okay("raw", response);
-		else
-			fastboot_okay(fs_get_type_name(), response);
-	}
+	if (IS_ENABLED(CONFIG_FASTBOOT_FLASH_BLOCK))
+		part = fastboot_block_get_part_info(part_name, &desc, &info, response);
+	else
+		part = fastboot_mmc_get_part_info(part_name, &desc, &info, response);
+
+	if (part >= 0)
+		partition_type_response(desc, part, response);
+}
+
+static void partition_size_response(u64 size, char *response)
+{
+	fastboot_response("OKAY", response, "0x%016llx", (unsigned long long)size);
 }
 
 static void __maybe_unused getvar_partition_size(char *part_name, char *response)
 {
-	int r;
-	size_t size;
+	u64 size;
 
-	r = getvar_get_part_info(part_name, response, &size);
-	if (r >= 0)
-		fastboot_response("OKAY", response, "0x%016zx", size);
+	if (getvar_get_part_info(part_name, response, &size) >= 0)
+		partition_size_response(size, response);
 }
 
 static void getvar_is_userspace(char *var_parameter, char *response)
@@ -264,38 +270,120 @@ static void getvar_is_userspace(char *var_parameter, char *response)
 	fastboot_okay("no", response);
 }
 
-static int current_all_dispatch;
+static const char *getvar_override(const char *name)
+{
+	char key[sizeof("fastboot.") + FASTBOOT_COMMAND_LEN];
+
+	snprintf(key, sizeof(key), "fastboot.%s", name);
+	return env_get(key);
+}
+
+static struct {
+	unsigned int dispatch;
+	int part;
+	int max_parts;
+	struct blk_desc *desc;
+	char pending_value[FASTBOOT_RESPONSE_LEN];
+} all;
+
+static void getvar_all_start(void)
+{
+	struct part_driver *drv;
+
+	memset(&all, 0, sizeof(all));
+#if defined(CONFIG_FASTBOOT_FLASH_BLOCK)
+	all.desc = blk_get_dev(CONFIG_FASTBOOT_FLASH_BLOCK_INTERFACE_NAME,
+			       CONFIG_FASTBOOT_FLASH_BLOCK_DEVICE_ID);
+#elif defined(CONFIG_FASTBOOT_FLASH_MMC)
+	all.desc = blk_get_dev("mmc", CONFIG_FASTBOOT_FLASH_MMC_DEV);
+#endif
+	if (all.desc) {
+		drv = part_driver_lookup_type(all.desc);
+		if (drv)
+			all.max_parts = drv->max_entries;
+	}
+}
+
+/* has-slot takes a slot family name, while size and type take the GPT name. */
+static bool slot_family_name(char *name)
+{
+	struct disk_partition info;
+	size_t len = strlen(name);
+
+	if (len <= 2 || name[len - 2] != '_')
+		return true;
+	if (name[len - 1] == 'b') {
+		name[len - 1] = 'a';
+		if (part_get_info_by_name(all.desc, name, &info) >= 0)
+			return false;
+	} else if (name[len - 1] != 'a') {
+		return true;
+	}
+
+	name[len - 2] = '\0';
+	/* A separate unsuffixed entry will already report this family. */
+	return part_get_info_by_name(all.desc, name, &info) < 0;
+}
+
 void fastboot_getvar_all(char *response)
 {
-	/*
-	 * Find a dispatch getvar that can be listed and send
-	 * it as INFO until we reach the end.
-	 */
-	while (current_all_dispatch < ARRAY_SIZE(getvar_dispatch)) {
-		if (!getvar_dispatch[current_all_dispatch].list) {
-			current_all_dispatch++;
-			continue;
-		}
+	struct disk_partition info;
+	char key[FASTBOOT_COMMAND_LEN];
+	char value[FASTBOOT_RESPONSE_LEN];
+	const char *override, *name;
 
-		char envstr[FASTBOOT_RESPONSE_LEN] = { 0 };
-
-		getvar_dispatch[current_all_dispatch].dispatch(NULL, envstr);
-
-		char *envstr_start = envstr;
-
-		if (!strncmp("OKAY", envstr, 4) || !strncmp("FAIL", envstr, 4))
-			envstr_start += 4;
-
-		fastboot_response("INFO", response, "%s: %s",
-				  getvar_dispatch[current_all_dispatch].variable,
-				  envstr_start);
-
-		current_all_dispatch++;
+	if (all.pending_value[0]) {
+		fastboot_response("INFO", response, "%s", all.pending_value);
+		all.pending_value[0] = '\0';
 		return;
 	}
 
-	fastboot_response("OKAY", response, NULL);
-	current_all_dispatch = 0;
+	while (all.dispatch < ARRAY_SIZE(getvar_dispatch)) {
+		const struct getvar_entry *var = &getvar_dispatch[all.dispatch];
+
+		name = var->variable;
+		if (var->list) {
+			all.dispatch++;
+		} else {
+			if (all.part >= all.max_parts) {
+				all.part = 0;
+				all.dispatch++;
+				continue;
+			}
+			if (part_get_info(all.desc, ++all.part, &info) || !info.name[0])
+				continue;
+			if (var->dispatch == getvar_has_slot &&
+			    !slot_family_name((char *)info.name))
+				continue;
+			snprintf(key, sizeof(key), "%s:%s", name, info.name);
+			name = key;
+		}
+
+		override = getvar_override(name);
+		if (override)
+			fastboot_okay(override, value);
+		else if (var->list)
+			var->dispatch(NULL, value);
+		else if (IS_ENABLED(CONFIG_FASTBOOT_FLASH_BLOCK) &&
+			 var->dispatch == getvar_partition_size)
+			partition_size_response((u64)info.size * info.blksz, value);
+		else if (IS_ENABLED(CONFIG_FASTBOOT_FLASH_BLOCK) &&
+			 var->dispatch == getvar_partition_type)
+			partition_type_response(all.desc, all.part, value);
+		else
+			var->dispatch((char *)info.name, value);
+
+		/* Keep a long value intact in a second INFO packet. */
+		if (4 + strlen(name) + 2 + strlen(value + 4) >= FASTBOOT_RESPONSE_LEN) {
+			strlcpy(all.pending_value, value + 4, sizeof(all.pending_value));
+			fastboot_response("INFO", response, "%s:", name);
+		} else {
+			fastboot_response("INFO", response, "%s: %s", name, value + 4);
+		}
+		return;
+	}
+
+	fastboot_okay(NULL, response);
 }
 
 /**
@@ -315,19 +403,15 @@ void fastboot_getvar(char *cmd_parameter, char *response)
 {
 	if (!cmd_parameter) {
 		fastboot_fail("missing var", response);
-	} else if (!strncmp("all", cmd_parameter, 3) && strlen(cmd_parameter) == 3) {
-		current_all_dispatch = 0;
+	} else if (!strcmp(cmd_parameter, "all")) {
+		getvar_all_start();
 		fastboot_response(FASTBOOT_MULTIRESPONSE_START, response, NULL);
 	} else {
-#define FASTBOOT_ENV_PREFIX	"fastboot."
 		int i;
 		char *var_parameter = cmd_parameter;
-		char envstr[FASTBOOT_RESPONSE_LEN];
 		const char *s;
 
-		snprintf(envstr, sizeof(envstr) - 1,
-			 FASTBOOT_ENV_PREFIX "%s", cmd_parameter);
-		s = env_get(envstr);
+		s = getvar_override(cmd_parameter);
 		if (s) {
 			fastboot_response("OKAY", response, "%s", s);
 			return;

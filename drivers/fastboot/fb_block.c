@@ -11,6 +11,7 @@
 #include <image-sparse.h>
 #include <malloc.h>
 #include <part.h>
+#include <linux/err.h>
 
 /**
  * FASTBOOT_MAX_BLOCKS_ERASE - maximum blocks to erase per derase call
@@ -77,6 +78,14 @@ static lbaint_t fb_block_write(struct blk_desc *block_dev, lbaint_t start,
 				fastboot_progress_callback("writing");
 			blks_written = blk_dwrite(block_dev, blk, cur_blkcnt,
 						  buffer + (i * block_dev->blksz));
+			if (IS_ERR_VALUE(blks_written))
+				return blks_written;
+			if (blks_written != cur_blkcnt) {
+				pr_err("Short write at block " LBAFU ": " LBAFU
+				       " of " LBAFU " blocks\n", blk,
+				       blks_written, cur_blkcnt);
+				return blks + blks_written;
+			}
 		} else {
 			if (fastboot_progress_callback)
 				fastboot_progress_callback("erasing");
@@ -285,7 +294,8 @@ void fastboot_block_write_raw_image(struct blk_desc *dev_desc,
 }
 
 void fastboot_block_write_sparse_image(struct blk_desc *dev_desc, struct disk_partition *info,
-				       const char *part_name, void *buffer, char *response)
+				       const char *part_name, void *buffer,
+				       u32 download_bytes, char *response)
 {
 	struct fb_block_sparse sparse_priv;
 	struct sparse_storage sparse;
@@ -305,7 +315,7 @@ void fastboot_block_write_sparse_image(struct blk_desc *dev_desc, struct disk_pa
 
 	sparse.priv = &sparse_priv;
 	err = write_sparse_image(&sparse, part_name, buffer,
-				 response);
+				 download_bytes, response);
 	if (!err)
 		fastboot_okay(NULL, response);
 }
@@ -321,7 +331,8 @@ void fastboot_block_flash_write(const char *part_name, void *download_buffer,
 
 	if (is_sparse_image(download_buffer)) {
 		fastboot_block_write_sparse_image(dev_desc, &part_info, part_name,
-						  download_buffer, response);
+						  download_buffer, download_bytes,
+						  response);
 	} else {
 		fastboot_block_write_raw_image(dev_desc, &part_info, part_name,
 					       download_buffer, download_bytes, response);

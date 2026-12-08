@@ -41,4 +41,4 @@ static inline int is_sparse_image(void *buf)
 }
 
 int write_sparse_image(struct sparse_storage *info, const char *part_name,
-		       void *data, char *response);
+		       const void *data, size_t length, char *response);

@@ -86,10 +86,12 @@ void fastboot_block_write_raw_image(struct blk_desc *dev_desc,
  * @info: Partition we're going write to
  * @part_name: Name of partition we're going write to
  * @buffer: Downloaded buffer pointer
+ * @download_bytes: Size of the sparse download in bytes
  * @response: Pointer to fastboot response buffer
  */
 void fastboot_block_write_sparse_image(struct blk_desc *dev_desc, struct disk_partition *info,
-				       const char *part_name, void *buffer, char *response);
+				       const char *part_name, void *buffer,
+				       u32 download_bytes, char *response);
 
 /**
  * fastboot_block_flash_write() - Write image to block device for fastboot
