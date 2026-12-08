@@ -55,6 +55,28 @@ int do_ext4_ls(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 	return do_ls(cmdtp, flag, argc, argv, FS_TYPE_EXT);
 }
 
+#ifdef CONFIG_CMD_EXT4_CONSUME_FLAG
+static int do_ext4consume(struct cmd_tbl *cmdtp, int flag, int argc,
+			  char *const argv[])
+{
+	int ret;
+
+	if (argc != 4)
+		return CMD_RET_USAGE;
+	if (fs_set_blk_dev(argv[1], argv[2], FS_TYPE_EXT))
+		return CMD_RET_FAILURE;
+	ret = ext4fs_consume_flag(argv[3]);
+	fs_close();
+	if (ret && ret != -ENOENT && ret != -ENODATA)
+		printf("Cannot consume ext4 flag %s (%d)\n", argv[3], ret);
+	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(ext4consume, 4, 0, do_ext4consume,
+	   "consume an existing ASCII one-shot flag",
+	   "<interface> <dev[:part]> <absolute path>");
+#endif
+
 #if defined(CONFIG_CMD_EXT4_WRITE)
 int do_ext4_write(struct cmd_tbl *cmdtp, int flag, int argc,
 		  char *const argv[])

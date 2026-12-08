@@ -49,6 +49,8 @@ static inline void *zalloc(size_t size)
 
 int ext4fs_read_inode(struct ext2_data *data, int ino,
 		      struct ext2_inode *inode);
+int ext4fs_blockgroup(struct ext2_data *data, int group, struct ext2_block_group *blkgrp);
+int ext4fs_read_inode_bytes(struct ext2_data *data, int ino, void *buf, size_t len);
 int ext4fs_read_file(struct ext2fs_node *node, loff_t pos, loff_t len,
 		     char *buf, loff_t *actread);
 int ext4fs_find_file(const char *path, struct ext2fs_node *rootnode,

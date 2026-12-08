@@ -8,4 +8,5 @@
 #
 
 obj-y := ext4fs.o ext4_common.o dev.o
+obj-$(CONFIG_CMD_EXT4_CONSUME_FLAG) += ext4_flag.o
 obj-$(CONFIG_EXT4_WRITE) += ext4_write.o ext4_journal.o

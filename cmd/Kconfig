@@ -2936,6 +2936,14 @@ config CMD_EXT4
 	help
 	  Enables EXT4 FS command
 
+config CMD_EXT4_CONSUME_FLAG
+	bool "ext4consume - consume a one-shot flag on ext4"
+	depends on CMD_EXT4
+	select CRC32C
+	help
+	  Change an existing ASCII 1 flag to 0 without modifying ext4 metadata.
+	  This command does not enable the general ext4 writer.
+
 config CMD_EXT4_WRITE
 	depends on CMD_EXT4
 	bool "ext4 write command support"

@@ -1570,8 +1570,7 @@ static struct ext4_extent_header *ext4fs_get_extent_block
 	}
 }
 
-static int ext4fs_blockgroup
-	(struct ext2_data *data, int group, struct ext2_block_group *blkgrp)
+int ext4fs_blockgroup(struct ext2_data *data, int group, struct ext2_block_group *blkgrp)
 {
 	long int blkno;
 	unsigned int blkoff, desc_per_blk;
@@ -1596,7 +1595,7 @@ static int ext4fs_blockgroup
 			      blkoff, desc_size, (char *)blkgrp);
 }
 
-int ext4fs_read_inode(struct ext2_data *data, int ino, struct ext2_inode *inode)
+int ext4fs_read_inode_bytes(struct ext2_data *data, int ino, void *buf, size_t len)
 {
 	struct ext2_block_group *blkgrp;
 	struct ext2_sblock *sblock = &data->sblock;
@@ -1613,7 +1612,7 @@ int ext4fs_read_inode(struct ext2_data *data, int ino, struct ext2_inode *inode)
 
 	/* It is easier to calculate if the first inode is 0. */
 	ino--;
-	if ( le32_to_cpu(sblock->inodes_per_group) == 0 || fs->inodesz == 0) {
+	if (!le32_to_cpu(sblock->inodes_per_group) || !fs->inodesz || len > fs->inodesz) {
 		free(blkgrp);
 		return 0;
 	}
@@ -1639,11 +1638,16 @@ int ext4fs_read_inode(struct ext2_data *data, int ino, struct ext2_inode *inode)
 	/* Read the inode. */
 	status = ext4fs_devread((lbaint_t)blkno << (LOG2_BLOCK_SIZE(data) -
 				log2blksz), blkoff,
-				sizeof(struct ext2_inode), (char *)inode);
+				len, buf);
 	if (status == 0)
 		return 0;
 
 	return 1;
+}
+
+int ext4fs_read_inode(struct ext2_data *data, int ino, struct ext2_inode *inode)
+{
+	return ext4fs_read_inode_bytes(data, ino, inode, sizeof(*inode));
 }
 
 long int read_allocated_block(struct ext2_inode *inode, int fileblock,
