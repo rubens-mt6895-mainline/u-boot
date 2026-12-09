@@ -28,13 +28,8 @@ make_args=(-C "$UBOOT" O="$OUT" CROSS_COMPILE="$CROSS")
 printf '\n== Rubens U-Boot configuration ==\n'
 make "${make_args[@]}" rubens_defconfig
 
-# Use U-Boot's regular .env preprocessor on a generated copy of the board env.
-bootargs=$(cat "$DISTRO/boot/bootargs")
-awk -v args="$bootargs" '/^rubens_bootargs=/ { print "bootargs=" args; print "rubens_bootargs=" args; next } { print }' \
-    "$UBOOT/board/xiaomi/rubens/rubens.env" > "$OUT/rubens.env"
-
 printf '\n== Build AArch64 U-Boot ==\n'
-make "${make_args[@]}" -j"$JOBS" ENV_FILE="$OUT/rubens.env" u-boot-nodtb.bin
+make "${make_args[@]}" -j"$JOBS" ENV_FILE="$UBOOT/board/xiaomi/rubens/rubens.env" u-boot-nodtb.bin
 
 printf '\n== Pack MTK boot image (Option B) ==\n'
 python3 - "$BASE" "$OUT/base-trailing.dtb" <<'PY'
