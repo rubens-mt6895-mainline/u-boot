@@ -67,11 +67,8 @@ static void bootmenu_print_entry(void *data)
 	struct bootmenu_entry *entry = data;
 	int reverse = (entry->menu->active == entry->num);
 
-	/*
-	 * Move cursor to line where the entry will be drown (entry->num)
-	 * First 3 lines contain bootmenu header + 1 empty line
-	 */
-	printf(ANSI_CURSOR_POSITION, entry->num + 4, 7);
+	/* The first three lines are reserved for the header and spacing. */
+	bootmenu_position(entry->menu, entry->num + 4, 7);
 
 	if (reverse)
 		puts(ANSI_COLOR_REVERSE);
@@ -479,21 +476,21 @@ static void menu_display_statusline(struct menu *m)
 
 	menu = entry->menu;
 
-	printf(ANSI_CURSOR_POSITION, 1, 1);
+	bootmenu_position(menu, 1, 1);
 	puts(ANSI_CLEAR_LINE);
-	printf(ANSI_CURSOR_POSITION, 2, 3);
+	bootmenu_position(menu, 2, 3);
 	puts("*** U-Boot Boot Menu ***");
 	puts(ANSI_CLEAR_LINE_TO_END);
-	printf(ANSI_CURSOR_POSITION, 3, 1);
+	bootmenu_position(menu, 3, 1);
 	puts(ANSI_CLEAR_LINE);
 
 	/* First 3 lines are bootmenu header + 2 empty lines between entries */
-	printf(ANSI_CURSOR_POSITION, menu->count + 5, 1);
+	bootmenu_position(menu, menu->count + 5, 1);
 	puts(ANSI_CLEAR_LINE);
-	printf(ANSI_CURSOR_POSITION, menu->count + 6, 3);
+	bootmenu_position(menu, menu->count + 6, 3);
 	puts("Press UP/DOWN to move, ENTER to select, ESC to quit");
 	puts(ANSI_CLEAR_LINE_TO_END);
-	printf(ANSI_CURSOR_POSITION, menu->count + 7, 1);
+	bootmenu_position(menu, menu->count + 7, 1);
 	puts(ANSI_CLEAR_LINE);
 }
 
@@ -526,7 +523,7 @@ static void handle_uefi_bootnext(void)
  */
 static enum bootmenu_ret bootmenu_show(int uefi, int delay)
 {
-	int cmd_ret;
+	int cmd_ret = CMD_RET_SUCCESS;
 	int init = 0;
 	void *choice = NULL;
 	char *title = NULL;
@@ -578,8 +575,17 @@ static enum bootmenu_ret bootmenu_show(int uefi, int delay)
 	menu_default_set(menu, "0");
 
 	puts(ANSI_CURSOR_HIDE);
-	puts(ANSI_CLEAR_CONSOLE);
-	printf(ANSI_CURSOR_POSITION, 1, 1);
+	if (IS_ENABLED(CONFIG_BOOTMENU_APPEND)) {
+		int row;
+
+		/* Reserve the menu rows, allowing the console to scroll first. */
+		for (row = 0; row < bootmenu->count + 7; row++)
+			putc('\n');
+		puts(ANSI_CURSOR_SAVE);
+	} else {
+		puts(ANSI_CLEAR_CONSOLE);
+		printf(ANSI_CURSOR_POSITION, 1, 1);
+	}
 
 	init = 1;
 
@@ -624,8 +630,12 @@ cleanup:
 
 	if (init) {
 		puts(ANSI_CURSOR_SHOW);
-		puts(ANSI_CLEAR_CONSOLE);
-		printf(ANSI_CURSOR_POSITION, 1, 1);
+		if (IS_ENABLED(CONFIG_BOOTMENU_APPEND)) {
+			puts(ANSI_CURSOR_RESTORE);
+		} else {
+			puts(ANSI_CLEAR_CONSOLE);
+			printf(ANSI_CURSOR_POSITION, 1, 1);
+		}
 	}
 
 	if (title && command) {

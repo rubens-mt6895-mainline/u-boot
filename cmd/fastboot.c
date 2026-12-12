@@ -65,6 +65,7 @@ static int do_fastboot_usb(int argc, char *const argv[],
 	char *usb_controller;
 	struct udevice *udc;
 	char *endp;
+	bool restart_acm;
 	int ret;
 
 	if (!IS_ENABLED(CONFIG_USB_FUNCTION_FASTBOOT)) {
@@ -82,16 +83,18 @@ static int do_fastboot_usb(int argc, char *const argv[],
 		return CMD_RET_FAILURE;
 	}
 
+	restart_acm = controller_index == 0 && usb_acm_stop();
 	ret = udc_device_get_by_index(controller_index, &udc);
 	if (ret) {
 		pr_err("USB init failed: %d\n", ret);
-		return CMD_RET_FAILURE;
+		ret = CMD_RET_FAILURE;
+		goto restore_console;
 	}
 
 	g_dnl_clear_detach();
 	ret = g_dnl_register("usb_dnl_fastboot");
 	if (ret)
-		return ret;
+		goto put_udc;
 
 	if (!g_dnl_board_usb_cable_connected()) {
 		puts("\rUSB cable not detected.\n" \
@@ -112,9 +115,13 @@ static int do_fastboot_usb(int argc, char *const argv[],
 	ret = CMD_RET_SUCCESS;
 
 exit:
-	udc_device_put(udc);
 	g_dnl_unregister();
 	g_dnl_clear_detach();
+put_udc:
+	udc_device_put(udc);
+restore_console:
+	if (restart_acm && usb_acm_start())
+		pr_err("Could not restart the USB serial console\n");
 
 	return ret;
 }

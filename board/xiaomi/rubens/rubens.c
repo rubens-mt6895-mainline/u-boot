@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0+
 
+#include <bootm.h>
 #include <fdt_support.h>
+#include <g_dnl.h>
 #include <init.h>
 #include <asm/armv8/mmu.h>
 #include <asm/unaligned.h>
@@ -16,6 +18,25 @@ static struct {
 	u32 len;
 	u32 tag[1 + DEVINFO_MAX_WORDS];
 } devinfo __section(".data");
+
+int g_dnl_bind_fixup(struct usb_device_descriptor *desc, const char *name)
+{
+	bool acm = !strcmp(name, "usb_serial_acm");
+
+	/* Give the ACM console its own identity when switching to fastboot. */
+	desc->idVendor = cpu_to_le16(acm ? 0x0525 : CONFIG_USB_GADGET_VENDOR_NUM);
+	desc->idProduct = cpu_to_le16(acm ? 0xa4a7 : CONFIG_USB_GADGET_PRODUCT_NUM);
+	desc->bDeviceClass = acm ? USB_CLASS_MISC : USB_CLASS_PER_INTERFACE;
+	desc->bDeviceSubClass = acm ? 2 : 0;
+	desc->bDeviceProtocol = acm ? 1 : 0;
+	g_dnl_set_product(acm ? "Rubens U-Boot Serial" : NULL);
+	return 0;
+}
+
+void board_quiesce_devices(void)
+{
+	usb_acm_stop();
+}
 
 static size_t lk_dram_available(unsigned long addr)
 {

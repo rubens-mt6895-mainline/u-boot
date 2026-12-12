@@ -460,6 +460,21 @@ static int bootmenu_conv_shortcut_key(struct bootmenu_data *menu, int ichar)
 	return shortcut_key;
 }
 
+void bootmenu_position(const struct bootmenu_data *menu, int row, int col)
+{
+	if (IS_ENABLED(CONFIG_BOOTMENU_APPEND)) {
+		int lines_up = menu->count + 7 - row;
+
+		puts(ANSI_CURSOR_RESTORE);
+		if (lines_up)
+			printf(ANSI_CURSOR_PREVIOUSLINE, lines_up);
+		if (col > 1)
+			printf(ANSI_CURSOR_FORWARD, col - 1);
+	} else {
+		printf(ANSI_CURSOR_POSITION, row, col);
+	}
+}
+
 enum bootmenu_key bootmenu_autoboot_loop(struct bootmenu_data *menu,
 					 struct cli_ch_state *cch)
 {
@@ -470,7 +485,7 @@ enum bootmenu_key bootmenu_autoboot_loop(struct bootmenu_data *menu,
 		int ichar;
 
 		if (ansi)
-			printf(ANSI_CURSOR_POSITION, menu->count + 5, 3);
+			bootmenu_position(menu, menu->count + 5, 3);
 		printf("Hit any key to stop autoboot: %d ", menu->delay);
 		for (i = 0; i < 100; ++i) {
 			if (!tstc()) {
@@ -515,8 +530,10 @@ enum bootmenu_key bootmenu_autoboot_loop(struct bootmenu_data *menu,
 		--menu->delay;
 	}
 
-	if (ansi)
-		printf(ANSI_CURSOR_POSITION ANSI_CLEAR_LINE, menu->count + 5, 1);
+	if (ansi) {
+		bootmenu_position(menu, menu->count + 5, 1);
+		puts(ANSI_CLEAR_LINE);
+	}
 
 	if (menu->delay == 0)
 		key = BKEY_SELECT;

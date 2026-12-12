@@ -229,6 +229,23 @@ config USB_FUNCTION_ACM
 	  interoperate with MS-Windows hosts or with the Linux-USB "cdc-acm"
 	  driver.
 
+config USB_FUNCTION_ACM_WAIT
+	bool "Wait for USB enumeration when starting the ACM console"
+	depends on USB_FUNCTION_ACM
+	default y
+	help
+	  Wait until the host configures the gadget before starting the
+	  console. With this disabled, startup continues while USB enumerates.
+
+config USB_FUNCTION_ACM_TX_DELAY_MS
+	int "Delay console output after DTR assertion (ms)"
+	depends on USB_FUNCTION_ACM
+	range 0 1000
+	default 0
+	help
+	  Give the host time to disable terminal echo after opening the
+	  port. Output stays queued while USB input and boot continue.
+
 endif # USB_GADGET_DOWNLOAD
 
 config USB_ETHER

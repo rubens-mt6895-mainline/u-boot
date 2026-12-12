@@ -521,6 +521,13 @@ config CMD_BOOTMENU
 	help
 	  Add an ANSI terminal boot menu command.
 
+config BOOTMENU_APPEND
+	bool "Display the boot menu below console output"
+	depends on CMD_BOOTMENU
+	help
+	  Append the boot menu to the console output and leave it visible
+	  when the selected command starts.
+
 config CMD_ADTIMG
 	bool "adtimg"
 	help

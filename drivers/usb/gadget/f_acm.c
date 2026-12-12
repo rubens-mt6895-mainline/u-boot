@@ -11,11 +11,13 @@
 
 #include <circbuf.h>
 #include <console.h>
+#include <cyclic.h>
 #include <errno.h>
 #include <g_dnl.h>
 #include <malloc.h>
 #include <memalign.h>
 #include <stdio_dev.h>
+#include <time.h>
 #include <version.h>
 #include <watchdog.h>
 
@@ -25,6 +27,8 @@
 #include <linux/usb/cdc.h>
 
 #define REQ_SIZE_MAX	512
+#define ACM_TX_BUF_SIZE	16384
+#define ACM_FLUSH_MS	100
 
 struct f_acm {
 	int ctrl_id;
@@ -39,6 +43,8 @@ struct f_acm {
 
 	bool connected;
 	bool tx_on;
+	bool polling;
+	ulong tx_ready_at;
 
 	circbuf_t rx_buf;
 	circbuf_t tx_buf;
@@ -51,6 +57,8 @@ struct f_acm {
 #define ACM_CTRL_DTR	BIT(0)	/* host is ready for data r/w */
 
 	struct udevice *udc;
+	struct stdio_dev *stdio;
+	struct cyclic_info poll;
 };
 
 static struct f_acm *default_acm_function;
@@ -126,7 +134,7 @@ static struct usb_cdc_union_desc acm_union_desc = {
 static struct usb_endpoint_descriptor acm_fs_notify_desc = {
 	.bLength =              USB_DT_ENDPOINT_SIZE,
 	.bDescriptorType =      USB_DT_ENDPOINT,
-	.bEndpointAddress =     3 | USB_DIR_IN,
+	.bEndpointAddress =     USB_DIR_IN,
 	.bmAttributes =         USB_ENDPOINT_XFER_INT,
 	.wMaxPacketSize =       __constant_cpu_to_le16(64),
 	.bInterval =            32,
@@ -233,6 +241,9 @@ static int acm_bind(struct usb_configuration *c, struct usb_function *f)
 	f_acm->data_id = id;
 
 	/* allocate instance-specific endpoints */
+	acm_fs_in_desc.bEndpointAddress = USB_DIR_IN;
+	acm_fs_out_desc.bEndpointAddress = USB_DIR_OUT;
+	acm_fs_notify_desc.bEndpointAddress = USB_DIR_IN;
 	ep = usb_ep_autoconfig(gadget, &acm_fs_in_desc);
 	if (!ep)
 		return -ENODEV;
@@ -270,16 +281,15 @@ static void acm_unbind(struct usb_configuration *c, struct usb_function *f)
 
 	if (default_acm_function == f_acm)
 		default_acm_function = NULL;
+	if (f_acm->stdio) {
+		cyclic_unregister(&f_acm->poll);
+		f_acm->stdio->priv = NULL;
+	}
 
 	buf_free(&f_acm->rx_buf);
 	buf_free(&f_acm->tx_buf);
 
 	free(f_acm);
-}
-
-static void acm_notify_complete(struct usb_ep *ep, struct usb_request *req)
-{
-	/* nothing to do */
 }
 
 static void acm_tx_complete(struct usb_ep *ep, struct usb_request *req)
@@ -293,14 +303,17 @@ static void acm_rx_complete(struct usb_ep *ep, struct usb_request *req)
 {
 	struct f_acm *f_acm = req->context;
 
-	buf_push(&f_acm->rx_buf, req->buf, req->actual);
+	if (req->status)
+		return;
 
-	/* Queue RX req again */
+	buf_push(&f_acm->rx_buf, req->buf, req->actual);
 	req->actual = 0;
 	usb_ep_queue(ep, req, 0);
 }
 
-static struct usb_request *acm_start_ep(struct usb_ep *ep, void *complete_cb,
+static struct usb_request *acm_start_ep(struct usb_ep *ep,
+					void (*complete)(struct usb_ep *,
+							 struct usb_request *),
 					void *context)
 {
 	struct usb_request *req;
@@ -317,11 +330,13 @@ static struct usb_request *acm_start_ep(struct usb_ep *ep, void *complete_cb,
 	}
 
 	memset(req->buf, 0, req->length);
-	req->complete = complete_cb;
+	req->complete = complete;
 	req->context = context;
 
 	return req;
 }
+
+static void acm_disable(struct usb_function *f);
 
 static int acm_start_data(struct f_acm *f_acm, struct usb_gadget *gadget)
 {
@@ -335,21 +350,35 @@ static int acm_start_data(struct f_acm *f_acm, struct usb_gadget *gadget)
 		return ret;
 
 	f_acm->req_in = acm_start_ep(f_acm->ep_in, acm_tx_complete, f_acm);
+	if (!f_acm->req_in) {
+		ret = -ENOMEM;
+		goto fail;
+	}
 
 	/* EP OUT */
 	d = ep_desc(gadget, &acm_hs_out_desc, &acm_fs_out_desc);
 	ret = usb_ep_enable(f_acm->ep_out, d);
 	if (ret)
-		return ret;
+		goto fail;
 
 	f_acm->req_out = acm_start_ep(f_acm->ep_out, acm_rx_complete, f_acm);
+	if (!f_acm->req_out) {
+		ret = -ENOMEM;
+		goto fail;
+	}
 
 	/* Start OUT transfer (EP OUT) */
 	ret = usb_ep_queue(f_acm->ep_out, f_acm->req_out, 0);
 	if (ret)
-		return ret;
+		goto fail;
 
+	f_acm->connected = true;
+	f_acm->tx_on = true;
 	return 0;
+
+fail:
+	acm_disable(&f_acm->usb_function);
+	return ret;
 }
 
 static int acm_start_ctrl(struct f_acm *f_acm, struct usb_gadget *gadget)
@@ -359,11 +388,7 @@ static int acm_start_ctrl(struct f_acm *f_acm, struct usb_gadget *gadget)
 	usb_ep_disable(f_acm->ep_notify);
 
 	d = ep_desc(gadget, &acm_hs_notify_desc, &acm_fs_notify_desc);
-	usb_ep_enable(f_acm->ep_notify, d);
-
-	acm_start_ep(f_acm->ep_notify, acm_notify_complete, f_acm);
-
-	return 0;
+	return usb_ep_enable(f_acm->ep_notify, d);
 }
 
 static int acm_set_alt(struct usb_function *f, unsigned int intf, unsigned int alt)
@@ -371,16 +396,22 @@ static int acm_set_alt(struct usb_function *f, unsigned int intf, unsigned int a
 	struct usb_gadget *gadget = f->config->cdev->gadget;
 	struct f_acm *f_acm = func_to_acm(f);
 
-	if (intf == f_acm->ctrl_id) {
+	if (alt)
+		return -EINVAL;
+	if (intf == f_acm->ctrl_id)
 		return acm_start_ctrl(f_acm, gadget);
-	} else if (intf == f_acm->data_id) {
-		acm_start_data(f_acm, gadget);
-		f_acm->connected = true;
-		f_acm->tx_on = true;
-		return 0;
-	}
+	if (intf == f_acm->data_id)
+		return f_acm->connected ? 0 : acm_start_data(f_acm, gadget);
 
 	return -EINVAL;
+}
+
+static void acm_set_line_coding(struct usb_ep *ep, struct usb_request *req)
+{
+	struct f_acm *f_acm = req->context;
+
+	if (!req->status && req->actual == sizeof(f_acm->line_coding))
+		memcpy(&f_acm->line_coding, req->buf, req->actual);
 }
 
 static int acm_setup(struct usb_function *f, const struct usb_ctrlrequest *ctrl)
@@ -403,7 +434,8 @@ static int acm_setup(struct usb_function *f, const struct usb_ctrlrequest *ctrl)
 
 		value = w_length;
 
-		memcpy(&f_acm->line_coding, req->buf, value);
+		req->context = f_acm;
+		req->complete = acm_set_line_coding;
 
 		break;
 	case ((USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_INTERFACE) << 8)
@@ -427,6 +459,11 @@ static int acm_setup(struct usb_function *f, const struct usb_ctrlrequest *ctrl)
 
 		value = 0;
 
+		/* The host can assert DTR before its tty has disabled echo. */
+		if (CONFIG_USB_FUNCTION_ACM_TX_DELAY_MS &&
+		    (w_value & ACM_CTRL_DTR) && !(f_acm->handshake_bits & ACM_CTRL_DTR))
+			f_acm->tx_ready_at = get_timer(0) +
+					     CONFIG_USB_FUNCTION_ACM_TX_DELAY_MS;
 		f_acm->handshake_bits = w_value;
 
 		break;
@@ -450,6 +487,12 @@ invalid:
 static void acm_disable(struct usb_function *f)
 {
 	struct f_acm *f_acm = func_to_acm(f);
+
+	f_acm->connected = false;
+	f_acm->tx_on = false;
+	f_acm->handshake_bits = 0;
+	f_acm->rx_buf.top = f_acm->rx_buf.tail;
+	f_acm->rx_buf.size = 0;
 
 	usb_ep_disable(f_acm->ep_out);
 	usb_ep_disable(f_acm->ep_in);
@@ -486,45 +529,37 @@ static struct usb_gadget_strings *acm_strings[] = {
 	NULL,
 };
 
-static void __acm_tx(struct f_acm *f_acm)
+static bool acm_tx_ready(const struct f_acm *f_acm)
 {
-	int len, ret;
-
-	do {
-		dm_usb_gadget_handle_interrupts(f_acm->udc);
-
-		if (!(f_acm->handshake_bits & ACM_CTRL_DTR))
-			break;
-
-		if (!f_acm->tx_on)
-			continue;
-
-		len = buf_pop(&f_acm->tx_buf, f_acm->req_in->buf, REQ_SIZE_MAX);
-		if (!len)
-			break;
-
-		f_acm->req_in->length = len;
-
-		ret = usb_ep_queue(f_acm->ep_in, f_acm->req_in, 0);
-		if (ret)
-			break;
-
-		f_acm->tx_on = false;
-
-		/* Do not reset the watchdog, if TX is stuck there is probably
-		 * a real issue.
-		 */
-	} while (1);
+	return f_acm->connected && (f_acm->handshake_bits & ACM_CTRL_DTR) &&
+	       (!CONFIG_USB_FUNCTION_ACM_TX_DELAY_MS ||
+		time_after_eq(get_timer(0), f_acm->tx_ready_at));
 }
 
-static bool acm_connected(struct stdio_dev *dev)
+static void acm_poll(struct f_acm *f_acm)
 {
-	struct f_acm *f_acm = stdio_to_acm(dev);
+	struct usb_request *req;
 
-	/* give a chance to process udc irq */
+	if (f_acm->polling)
+		return;
+
+	f_acm->polling = true;
 	dm_usb_gadget_handle_interrupts(f_acm->udc);
 
-	return f_acm->connected;
+	if (f_acm->tx_on && f_acm->tx_buf.size && acm_tx_ready(f_acm)) {
+		req = f_acm->req_in;
+		req->length = buf_pop(&f_acm->tx_buf, req->buf, REQ_SIZE_MAX);
+		req->zero = 1;
+		f_acm->tx_on = false;
+		if (usb_ep_queue(f_acm->ep_in, req, 0))
+			f_acm->tx_on = true;
+	}
+	f_acm->polling = false;
+}
+
+static void acm_cyclic_poll(struct cyclic_info *cyclic)
+{
+	acm_poll(container_of(cyclic, struct f_acm, poll));
 }
 
 static int acm_add(struct usb_configuration *c)
@@ -545,6 +580,8 @@ static int acm_add(struct usb_configuration *c)
 	f_acm->usb_function.descriptors = acm_fs_function;
 	f_acm->usb_function.hs_descriptors = acm_hs_function;
 	f_acm->usb_function.setup = acm_setup;
+	f_acm->line_coding.dwDTERate = cpu_to_le32(115200);
+	f_acm->line_coding.bDataBits = 8;
 
 	status = udc_device_get_by_index(0, &f_acm->udc);
 	if (status)
@@ -555,7 +592,7 @@ static int acm_add(struct usb_configuration *c)
 		goto err;
 
 	buf_init(&f_acm->rx_buf, 2048);
-	buf_init(&f_acm->tx_buf, 2048);
+	buf_init(&f_acm->tx_buf, ACM_TX_BUF_SIZE);
 
 	if (!default_acm_function)
 		default_acm_function = f_acm;
@@ -574,8 +611,10 @@ static int acm_stdio_tstc(struct stdio_dev *dev)
 {
 	struct f_acm *f_acm = stdio_to_acm(dev);
 
-	dm_usb_gadget_handle_interrupts(f_acm->udc);
+	if (!f_acm)
+		return 0;
 
+	acm_poll(f_acm);
 	return (f_acm->rx_buf.size > 0);
 }
 
@@ -583,6 +622,9 @@ static int acm_stdio_getc(struct stdio_dev *dev)
 {
 	struct f_acm *f_acm = stdio_to_acm(dev);
 	char c;
+
+	if (!f_acm)
+		return -ENODEV;
 
 	/* Wait for a character to arrive. */
 	while (!acm_stdio_tstc(dev))
@@ -597,20 +639,23 @@ static void acm_stdio_putc(struct stdio_dev *dev, const char c)
 {
 	struct f_acm *f_acm = stdio_to_acm(dev);
 
+	if (!f_acm)
+		return;
+
 	if (c == '\n')
 		buf_push(&f_acm->tx_buf, "\r", 1);
 
 	buf_push(&f_acm->tx_buf, &c, 1);
 
-	if (!f_acm->connected)
-		return;
-
-	__acm_tx(f_acm);
+	acm_poll(f_acm);
 }
 
 static void acm_stdio_puts(struct stdio_dev *dev, const char *str)
 {
 	struct f_acm *f_acm = stdio_to_acm(dev);
+
+	if (!f_acm)
+		return;
 
 	while (*str) {
 		if (*str == '\n')
@@ -619,14 +664,45 @@ static void acm_stdio_puts(struct stdio_dev *dev, const char *str)
 		buf_push(&f_acm->tx_buf, str++, 1);
 	}
 
-	if (!f_acm->connected)
+	acm_poll(f_acm);
+}
+
+static void acm_stdio_flush(struct stdio_dev *dev)
+{
+	struct f_acm *f_acm = stdio_to_acm(dev);
+	ulong start = get_timer(0);
+
+	if (!f_acm || f_acm->polling)
 		return;
 
-	__acm_tx(f_acm);
+	while (acm_tx_ready(f_acm) &&
+	       (f_acm->tx_buf.size || !f_acm->tx_on) &&
+	       get_timer(start) < ACM_FLUSH_MS) {
+		acm_poll(f_acm);
+		schedule();
+	}
+}
+
+static int acm_stdio_stop(struct stdio_dev *dev)
+{
+	struct f_acm *f_acm = stdio_to_acm(dev);
+	struct udevice *udc;
+
+	if (!f_acm)
+		return 0;
+
+	acm_stdio_flush(dev);
+	udc = f_acm->udc;
+	g_dnl_unregister();
+	g_dnl_clear_detach();
+	udc_device_put(udc);
+
+	return 0;
 }
 
 static int acm_stdio_start(struct stdio_dev *dev)
 {
+	struct f_acm *f_acm;
 	struct udevice *udc;
 	int ret;
 
@@ -643,17 +719,28 @@ static int acm_stdio_start(struct stdio_dev *dev)
 	g_dnl_clear_detach();
 
 	ret = g_dnl_register("usb_serial_acm");
-	if (ret)
+	if (ret) {
+		udc_device_put(udc);
 		return ret;
+	}
 
-	if (default_acm_function)
-		dev->priv = default_acm_function;
-	else
+	f_acm = default_acm_function;
+	if (!f_acm) {
+		g_dnl_unregister();
+		udc_device_put(udc);
 		return -ENODEV;
+	}
 
-	while (!acm_connected(dev)) {
-		if (ctrlc())
+	dev->priv = f_acm;
+	f_acm->stdio = dev;
+	cyclic_register(&f_acm->poll, acm_cyclic_poll, 1000, "usbacm");
+
+	while (IS_ENABLED(CONFIG_USB_FUNCTION_ACM_WAIT) && !f_acm->connected) {
+		acm_poll(f_acm);
+		if (ctrlc()) {
+			acm_stdio_stop(dev);
 			return -ECANCELED;
+		}
 
 		schedule();
 	}
@@ -661,18 +748,27 @@ static int acm_stdio_start(struct stdio_dev *dev)
 	return 0;
 }
 
-static int acm_stdio_stop(struct stdio_dev *dev)
+bool usb_acm_stop(void)
 {
-	g_dnl_unregister();
-	g_dnl_clear_detach();
-	dev->priv = NULL;
+	struct stdio_dev *dev = stdio_get_by_name("usbacm");
 
-	return 0;
+	if (!dev || !dev->priv)
+		return false;
+
+	acm_stdio_stop(dev);
+	return true;
+}
+
+int usb_acm_start(void)
+{
+	struct stdio_dev *dev = stdio_get_by_name("usbacm");
+
+	return dev ? acm_stdio_start(dev) : -ENODEV;
 }
 
 int drv_usbacm_init(void)
 {
-	struct stdio_dev stdio;
+	struct stdio_dev stdio = { 0 };
 
 	strcpy(stdio.name, "usbacm");
 	stdio.flags = DEV_FLAGS_INPUT | DEV_FLAGS_OUTPUT;
@@ -682,8 +778,7 @@ int drv_usbacm_init(void)
 	stdio.puts = acm_stdio_puts;
 	stdio.start = acm_stdio_start;
 	stdio.stop = acm_stdio_stop;
-	stdio.priv = NULL;
-	stdio.ext = 0;
+	STDIO_DEV_ASSIGN_FLUSH(&stdio, acm_stdio_flush);
 
 	return stdio_register(&stdio);
 }

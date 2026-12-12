@@ -45,6 +45,9 @@ struct bootmenu_data {
 	struct bootmenu_entry *first;	/* first menu entry */
 };
 
+/* Move to a row and column within the boot menu (both one-based). */
+void bootmenu_position(const struct bootmenu_data *menu, int row, int col);
+
 /** enum bootmenu_key - keys that can be returned by the bootmenu */
 enum bootmenu_key {
 	BKEY_NONE = 0,

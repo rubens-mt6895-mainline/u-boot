@@ -18,6 +18,8 @@
 #define ANSI_CURSOR_POSITION		"\e[%d;%dH"
 #define ANSI_CURSOR_SHOW		"\e[?25h"
 #define ANSI_CURSOR_HIDE		"\e[?25l"
+#define ANSI_CURSOR_SAVE		"\e7"
+#define ANSI_CURSOR_RESTORE		"\e8"
 #define ANSI_CLEAR_CONSOLE		"\e[2J"
 #define ANSI_CLEAR_LINE_TO_END		"\e[0K"
 #define ANSI_CLEAR_LINE			"\e[2K"

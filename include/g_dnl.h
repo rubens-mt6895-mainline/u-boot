@@ -40,6 +40,14 @@ void g_dnl_unregister(void);
 void g_dnl_set_serialnumber(char *);
 void g_dnl_set_product(const char *s);
 
+#if CONFIG_IS_ENABLED(USB_FUNCTION_ACM)
+bool usb_acm_stop(void);
+int usb_acm_start(void);
+#else
+static inline bool usb_acm_stop(void) { return false; }
+static inline int usb_acm_start(void) { return 0; }
+#endif
+
 bool g_dnl_detach(void);
 void g_dnl_trigger_detach(void);
 void g_dnl_clear_detach(void);
